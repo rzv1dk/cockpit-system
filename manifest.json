@@ -1,0 +1,13 @@
+{
+    "version": 0,
+    "requires": { "cockpit": "300" },
+    "menu": {
+        "index": {
+            "label": "System",
+            "order": 37,
+            "keywords": [
+                { "matches": ["system", "apt", "packages", "patching", "updates", "upgrade", "debian", "ubuntu"] }
+            ]
+        }
+    }
+}

@@ -1,0 +1,65 @@
+"use strict";
+
+const SYS = (() => {
+    const RUNNER = "/usr/local/sbin/cockpit-system-runner";
+    function run(argv, admin = true) {
+        return new Promise((resolve, reject) => {
+            const p = cockpit.spawn(argv, { ...(admin ? { superuser: "require" } : {}), err: "message" });
+            p.then(resolve, e => reject(new Error((e && e.message) || String(e))));
+        });
+    }
+    const status = async () => JSON.parse(await run([RUNNER, "status"]));
+    const updates = async () => JSON.parse(await run([RUNNER, "updates"]));
+    const releaseAvailability = async () => JSON.parse(await run([RUNNER, "release-availability"]));
+    async function githubLatest() {
+        const out = await run(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "20",
+            "--proto", "=https", "--proto-redir", "=https",
+            "https://api.github.com/repos/rzv1dk/cockpit-system/releases/latest"], false);
+        const result = JSON.parse(out);
+        if (!/^v\d+\.\d+\.\d+$/.test(result.tag_name || "") || result.draft || result.prerelease)
+            throw new Error("GitHub did not return a valid stable release.");
+        return { tag: result.tag_name, published: result.published_at || "" };
+    }
+    function compareVersions(a, b) {
+        const parse = v => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(v || "");
+        const x = parse(a), y = parse(b);
+        if (!x || !y) return null;
+        for (let i = 1; i <= 3; i++) {
+            if (Number(x[i]) !== Number(y[i])) return Number(x[i]) > Number(y[i]) ? 1 : -1;
+        }
+        return 0;
+    }
+    async function updateFromGithub(tag) {
+        if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Invalid GitHub release tag.");
+        const command = 'exec /usr/bin/python3 "$HOME/.local/share/cockpit/cockpit-system/updater.py" "$@"';
+        const stage = JSON.parse(await run(["sh", "-c", command, "system-updater", "prepare", tag], false));
+        if (!/^stage-[A-Za-z0-9_]+$/.test(stage.stage || "") || stage.version !== tag.slice(1))
+            throw new Error("Invalid staged update.");
+        const helper = JSON.parse(await run([RUNNER, "self-update", tag]));
+        try {
+            const ui = JSON.parse(await run(["sh", "-c", command, "system-updater", "apply", tag, stage.stage], false));
+            if (ui.version !== tag.slice(1)) throw new Error("Installed interface version did not match.");
+            return { helper, ui };
+        } catch (e) {
+            throw new Error(`The helper may have been updated but the interface update failed: ${e.message}. Helper backup: ${helper.backup || "already at target version"}. Retry the update or inspect the backups.`);
+        }
+    }
+    const log = id => {
+        if (!/^\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(id)) throw new Error("Invalid log ID.");
+        return run([RUNNER, "log", id]);
+    };
+    const clear = async () => JSON.parse(await run([RUNNER, "clear"]));
+    const schedule = (action, time) => {
+        if (!["enable", "disable"].includes(action)) throw new Error("Invalid schedule action.");
+        if (action === "enable" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("Enter a valid HH:MM time.");
+        return run([RUNNER, "schedule", action, ...(action === "enable" ? [time] : [])]);
+    };
+    const start = (action, target = "") => {
+        if (!["update", "upgrade", "preview", "preflight", "release"].includes(action)) throw new Error("Invalid operation.");
+        if (action === "release" && !/^\d{2}\.\d{2}$/.test(target)) throw new Error("Invalid target release.");
+        const unit = `cockpit-system-${action}-${Date.now()}`;
+        return run(["systemd-run", "--quiet", "--no-block", "--collect", `--unit=${unit}`,
+            `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
+    };
+    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, schedule, start };
+})();

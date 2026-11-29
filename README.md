@@ -1,0 +1,46 @@
+# System
+
+System is a local Cockpit plugin for Debian and Ubuntu package patching. It is independent of Cloud Sync and Storage Console, but uses their layout and colors.
+
+## What it does
+
+- Refresh APT package indexes, preview available package upgrades, and run `apt-get upgrade` as separate actions.
+- Show the number and names of available upgrades on the page using a read-only APT simulation against cached package indexes. Held-back or phased packages are reported separately. Refresh indexes explicitly to check for newer repository data.
+- Show whether the next Ubuntu release is offered by the official release upgrader, or whether Debian's official stable major version is newer. This is informational and does not replace a release-upgrade preflight.
+- Optionally schedule a daily index refresh and package upgrade using only `/etc/cron.d/cockpit-system`. The schedule is disabled until explicitly enabled and uses the server's local time. It does not alter shared cron or other schedules.
+- Run operations through a root-owned helper, serialize this plugin's jobs, capture logs, and clear its completed logs and history after confirmation. Logs may contain sensitive repository URLs and are readable only by administrators.
+- Show warnings when the `daily-self-patch.timer` or `apt-daily-upgrade.timer` is active. Where `/root/daily-self-patch` exists, jobs also take its `/run/lock/daily-self-patch.lock`; the other job may wait or time out. The System plugin does not disable or change the other timer. That timer may have its own reboot policy.
+- For Ubuntu, run an explicit preflight and then offer a separately confirmed one-click upgrade to the **next** release offered by `do-release-upgrade`. Debian package updates are supported, but one-click Debian distribution release upgrades are not implemented; they need the official interactive release procedure and review of APT sources. A kernel package upgrade is a routine APT upgrade, not necessarily a distribution release upgrade.
+- Check for a newer published GitHub release under Settings and, after confirmation, update the per-user interface and privileged helper. The updater validates `SHA256SUMS` over HTTPS and makes separate backups. These checksums are not independent signatures; only update if you trust the repository owner.
+
+## Safety and limitations
+
+Routine upgrades use `apt-get upgrade --with-new-pkgs --no-remove`, noninteractive package prompts and configuration-file preservation options. They do not intentionally request a reboot; package scripts may still restart services. Held-back packages can remain, and a package may request a reboot.
+
+Ubuntu release preflight refreshes package indexes, checks `dpkg --audit`, simulates routine upgrades, checks held packages and root free space, and asks the official release upgrader for the next release. The result expires after 30 minutes and is checked again immediately before upgrade. A 5 GiB free-space threshold is only a minimum, not a guarantee. It does not verify backups, predict release-upgrade package removals, validate third-party repositories, or guarantee success.
+
+The Ubuntu release action uses `DistUpgradeViewNonInteractive`, which automatically accepts prompts. It may remove packages, disable third-party repositories, restart services, or reboot. It is **never scheduled**. Before starting, the user must acknowledge the risks, affirm that a restorable backup or snapshot has been verified, and type the target release. The tool cannot verify the backup. Multiple sequential release upgrades may be needed to reach a later version; unsupported development releases are not requested.
+
+Clearing logs deletes only this plugin's completed log files and its history records. It refuses to run while a System plugin operation holds its lock. It does not clear APT, dpkg or other plugins' logs.
+
+## Local installation
+
+The plugin is installed per user at `~/.local/share/cockpit/cockpit-system/`; its root-owned helper is `/usr/local/sbin/cockpit-system-runner`. The helper stores logs and history in `/var/log/cockpit-system`, preflight state in `/var/lib/cockpit-system`, and operation locks in `/run/cockpit-system`. All privileged actions require Cockpit administrative access.
+
+The helper and interface do not perform upgrades or enable a schedule merely by being installed or opened. APT actions and schedule changes require an explicit button confirmation.
+
+The page performs a read-only APT simulation and an official network release-availability check when opened, then periodically refreshes those checks. These checks do not install packages or perform a distribution upgrade. The preflight separately refreshes APT indexes when explicitly requested.
+
+Keep the browser open during a GitHub update. The helper is updated first; if the interface update fails, a version-mismatch warning blocks package actions. You can retry the same release, or inspect the root helper backup in `/var/lib/cockpit-system/backups` and the user interface backups in `~/.local/share/cockpit/cockpit-system-backups`. Schedules, package state and logs are not intentionally modified by the updater.
+
+## Tests
+
+`python3 test-runner.py` and `node test-ui.js` use temporary directories and mocked commands. They do not install packages, modify real cron entries, perform release upgrades or create accounts. These tests do not replace real-browser, cross-distribution or real release-upgrade testing.
+
+`python3 test-updater.py` checks release archive validation, checksums, backup and rollback behavior using temporary paths and synthetic data. It must run as root in an isolated test environment to exercise root-owned helper checks; it does not access the real helper.
+
+`python3 test-release-bundle.py <archive> <SHA256SUMS>` validates a built release using both updater implementations without network access.
+
+## License
+
+Apache License 2.0. The stylesheet shares the palette and layout from the author's Cloud Sync and Storage Console plugins.

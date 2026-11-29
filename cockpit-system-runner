@@ -1,0 +1,497 @@
+#!/usr/bin/python3 -I
+"""Privileged Cockpit System runner. All managed files are confined to its own paths."""
+import datetime
+import fcntl
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+STATE = Path("/var/lib/cockpit-system")
+LOGS = Path("/var/log/cockpit-system")
+RUN = Path("/run/cockpit-system")
+CRON = Path("/etc/cron.d/cockpit-system")
+RUNNER = "/usr/local/sbin/cockpit-system-runner"
+VERSION = "0.1.1"
+GITHUB_REPO = "rzv1dk/cockpit-system"
+HEADER = "# Managed by Cockpit System. Package updates only.\n"
+RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+TARGET = re.compile(r"^\d{2}\.\d{2}$")
+CRON_RE = re.compile(re.escape(HEADER) + r"SHELL=/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n"
+                     + r"(\d{1,2}) (\d{1,2}) \* \* \* root " + re.escape(RUNNER) + r" scheduled\n")
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8",
+       "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l", "UCF_FORCE_CONFFOLD": "1"}
+APT = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3",
+       "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]
+
+def ensure():
+    for d in (STATE, LOGS, RUN):
+        d.mkdir(parents=True, exist_ok=True, mode=0o750)
+        if d.is_symlink() or not d.is_dir():
+            raise RuntimeError(f"Unsafe managed directory: {d}")
+
+def write_json(path, value):
+    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(value, f)
+            f.write("\n")
+        os.chmod(name, 0o600)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def systemctl(*args):
+    try:
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+
+def osinfo():
+    data = {}
+    for line in Path("/etc/os-release").read_text().splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            data[k] = v.strip().strip("\"'")
+    return {"id": data.get("ID", ""), "version": data.get("VERSION_ID", ""),
+            "name": data.get("PRETTY_NAME", "Unknown"), "host": os.uname().nodename}
+
+def schedule_info():
+    if not CRON.exists():
+        return {"enabled": False, "time": ""}
+    if CRON.is_symlink():
+        return {"enabled": False, "error": "Schedule file is a symlink; refusing to manage it."}
+    text = CRON.read_text()
+    m = CRON_RE.fullmatch(text)
+    if not m or int(m[1]) > 59 or int(m[2]) > 23:
+        return {"enabled": False, "error": "Schedule file is not an unmodified Cockpit System schedule."}
+    return {"enabled": True, "time": f"{int(m[2]):02d}:{int(m[1]):02d}"}
+
+def schedule(action, value=""):
+    if CRON.is_symlink():
+        raise RuntimeError("Refusing to change a symlink schedule.")
+    if CRON.exists():
+        existing = CRON_RE.fullmatch(CRON.read_text())
+        if not existing or int(existing[1]) > 59 or int(existing[2]) > 23:
+            raise RuntimeError("Refusing to change an existing unmanaged or modified schedule.")
+    if action == "disable":
+        if CRON.exists():
+            CRON.unlink()
+        return
+    if action != "enable" or not TIME.fullmatch(value):
+        raise RuntimeError("Schedule time must be HH:MM.")
+    if osinfo()["id"] not in ("debian", "ubuntu"):
+        raise RuntimeError("Automatic updates support Debian and Ubuntu only.")
+    hh, mm = TIME.fullmatch(value).groups()
+    content = HEADER + "SHELL=/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n" + \
+        f"{int(mm)} {int(hh)} * * * root {RUNNER} scheduled\n"
+    fd, name = tempfile.mkstemp(prefix=".cockpit-system-", dir=CRON.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.chmod(name, 0o644)
+        os.replace(name, CRON)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def status():
+    ensure()
+    entries = []
+    for p in sorted(LOGS.glob("*.json"), reverse=True)[:100]:
+        if p.is_symlink() or not RUN_ID.fullmatch(p.stem):
+            continue
+        try:
+            entries.append(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            continue
+    current = None
+    try:
+        data = json.loads((RUN / "current.json").read_text())
+        os.kill(int(data["pid"]), 0)
+        if RUNNER not in Path(f"/proc/{int(data['pid'])}/cmdline").read_bytes().decode("utf-8", "replace"):
+            raise ValueError("Stale process record")
+        current = data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    for entry in entries:
+        if entry.get("status") == "running" and (not current or current.get("id") != entry.get("id")):
+            entry["status"] = "interrupted"
+            entry["error"] = "The runner is no longer active; inspect the log and package state before retrying."
+    preflight = None
+    try:
+        p = STATE / "preflight.json"
+        if not p.is_symlink():
+            preflight = json.loads(p.read_text())
+            preflight["fresh"] = 0 <= time.time() - preflight["timestamp"] <= 1800
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"version": VERSION, "os": osinfo(), "cron": systemctl("is-active", "cron"),
+            "cronEnabled": systemctl("is-enabled", "cron"), "schedule": schedule_info(),
+            "legacyPatchTimer": systemctl("is-active", "daily-self-patch.timer"),
+            "aptDailyTimer": systemctl("is-active", "apt-daily-upgrade.timer"),
+            "rebootRequired": Path("/run/reboot-required").exists(),
+            "releaseTool": bool(shutil.which("do-release-upgrade")), "running": current,
+            "preflight": preflight, "history": entries}
+
+def take_lock():
+    ensure()
+    path = RUN / "operation.lock"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise RuntimeError("Unsafe operation lock.")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise RuntimeError("Another Cockpit System operation is running.")
+    return fd
+
+def execute(args, log, timeout=None):
+    log.write("\n$ " + " ".join(args) + "\n")
+    log.flush()
+    r = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=ENV, timeout=timeout)
+    log.flush()
+    if r.returncode:
+        raise RuntimeError(f"Command failed (exit {r.returncode}): {args[0]}")
+
+def capture(args, timeout=180, limit=65536):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV, timeout=timeout)
+    return p.returncode, p.stdout[-limit:]
+
+def updates_info():
+    if osinfo()["id"] not in ("debian", "ubuntu"):
+        raise RuntimeError("Package checks support Debian and Ubuntu only.")
+    rc, output = capture(APT + ["--simulate", "--with-new-pkgs", "--no-remove", "upgrade"], 120, 1024 * 1024)
+    m = re.search(r"(?m)^(\d+) upgraded, (\d+) newly installed, (\d+) to remove and (\d+) not upgraded\.", output)
+    if rc or not m:
+        raise RuntimeError("APT could not provide a reliable update summary. Refresh package lists and retry.")
+    upgraded, new, removed, held = map(int, m.groups())
+    packages = []
+    for line in output.splitlines():
+        match = re.match(r"^Inst\s+(\S+)(?:\s+\[([^\]]+)\])?\s+\((\S+)", line)
+        if match:
+            packages.append({"name": match[1], "installed": match[2] or "", "candidate": match[3],
+                             "action": "upgrade" if match[2] else "new dependency"})
+    return {"checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "upgraded": upgraded, "new": new, "removed": removed, "held": held,
+            "packages": packages, "complete": len(packages) >= upgraded + new}
+
+class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, url):
+        if urllib.parse.urlparse(url).scheme != "https":
+            raise RuntimeError("Refusing a non-HTTPS redirect.")
+        return super().redirect_request(req, fp, code, msg, headers, url)
+
+def https_bytes(url, limit, timeout=20):
+    if urllib.parse.urlparse(url).scheme != "https":
+        raise RuntimeError("Only HTTPS URLs are allowed.")
+    opener = urllib.request.build_opener(HTTPSRedirect)
+    req = urllib.request.Request(url, headers={"User-Agent": "cockpit-system"})
+    with opener.open(req, timeout=timeout) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise RuntimeError("Downloaded response is too large.")
+    return data
+
+def release_availability():
+    info = osinfo()
+    if info["id"] == "ubuntu":
+        if not shutil.which("do-release-upgrade"):
+            return {"state": "unknown", "message": "Ubuntu release upgrader is not installed."}
+        try:
+            rc, text = capture(["do-release-upgrade", "-c"], 60)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"state": "unknown", "message": "Ubuntu release check failed or timed out."}
+        match = re.search(r"New release ['\"](\d{2}\.\d{2})['\"] available", text)
+        if rc == 0 and match:
+            return {"state": "available", "version": match[1], "message": "Next release offered by Ubuntu; preflight is still required."}
+        if rc == 1 and "No new release found." in text and not re.search(r"failed to|unable to|could not|error", text, re.I):
+            return {"state": "none", "message": "Ubuntu reports no new supported release under the current release-upgrade policy."}
+        return {"state": "unknown", "message": "Ubuntu could not confirm release availability. Check connectivity and the official upgrader."}
+    if info["id"] == "debian":
+        current = re.match(r"^(\d+)(?:\.\d+)?$", info["version"])
+        if not current:
+            return {"state": "unknown", "message": "The installed Debian version could not be compared to stable."}
+        try:
+            text = https_bytes("https://deb.debian.org/debian/dists/stable/Release", 1024 * 1024).decode("utf-8", "replace")
+            version = re.search(r"(?m)^Version:\s*(\d+(?:\.\d+)?)\s*$", text)
+            codename = re.search(r"(?m)^Codename:\s*([a-z0-9-]+)\s*$", text)
+            if not version or not codename:
+                raise ValueError("missing release fields")
+            state = "available" if int(version[1].split(".")[0]) > int(current[1]) else "none"
+            return {"state": state, "version": version[1], "codename": codename[1],
+                    "message": "Informational Debian stable check only; verify release notes and sequential upgrade requirements."}
+        except (OSError, ValueError, RuntimeError):
+            return {"state": "unknown", "message": "Could not check Debian stable metadata."}
+    return {"state": "unknown", "message": "Release checks support Debian and Ubuntu only."}
+
+def release_archive(tag):
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise RuntimeError("Invalid GitHub release tag.")
+    asset = f"cockpit-system-{tag}.tar.gz"
+    base = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/"
+    checksums = https_bytes(base + "SHA256SUMS", 128 * 1024, 30).decode("ascii", "strict")
+    match = re.search(r"(?m)^([0-9a-fA-F]{64}) [ *]" + re.escape(asset) + r"$", checksums)
+    if not match:
+        raise RuntimeError("Release checksum is missing.")
+    archive = https_bytes(base + asset, 5 * 1024 * 1024, 60)
+    if hashlib.sha256(archive).hexdigest() != match[1].lower():
+        raise RuntimeError("Release checksum verification failed.")
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as stream:
+        raw = stream.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise RuntimeError("Release archive is too large.")
+    expected = {"app.js", "system.js", "app.css", "index.html", "manifest.json",
+                "README.md", "VERSION", "updater.py", "cockpit-system-runner"}
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        for member in tf.getmembers():
+            name = member.name.rstrip("/")
+            if name == "cockpit-system" and member.isdir():
+                continue
+            if not name.startswith("cockpit-system/") or not member.isfile():
+                raise RuntimeError("Unexpected file in release archive.")
+            short = name.removeprefix("cockpit-system/")
+            if short not in expected or short in files or member.size > 2 * 1024 * 1024:
+                raise RuntimeError("Invalid or duplicate release file.")
+            files[short] = tf.extractfile(member).read()
+    if set(files) != expected or files["VERSION"].decode("ascii").strip() != tag[1:]:
+        raise RuntimeError("Release contents or version do not match.")
+    return files
+
+def self_update(tag):
+    def version(text):
+        if not re.fullmatch(r"\d+\.\d+\.\d+", text):
+            raise RuntimeError("Invalid installed version.")
+        return tuple(map(int, text.split(".")))
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or version(tag[1:]) < version(VERSION):
+        raise RuntimeError("GitHub release cannot be older than the installed helper.")
+    files = release_archive(tag)
+    source = files["cockpit-system-runner"]
+    compile(source, "cockpit-system-runner", "exec")
+    if not re.search(rb'(?m)^VERSION = "' + re.escape(tag[1:].encode()) + rb'"$', source):
+        raise RuntimeError("Release helper version does not match the release.")
+    lock = take_lock()
+    try:
+        destination = Path(RUNNER)
+        info = destination.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise RuntimeError("Installed helper is not a root-owned regular file.")
+        if version(tag[1:]) == version(VERSION):
+            if hashlib.sha256(destination.read_bytes()).digest() != hashlib.sha256(source).digest():
+                raise RuntimeError("The installed helper has the same version but different contents.")
+            return {"version": tag[1:], "backup": "", "already": True}
+        backup_dir = STATE / "backups"
+        backup_dir.mkdir(mode=0o700, exist_ok=True)
+        if backup_dir.is_symlink() or not backup_dir.is_dir() or backup_dir.stat().st_uid != 0:
+            raise RuntimeError("Unsafe helper backup directory.")
+        fd, backup = tempfile.mkstemp(prefix="runner-", dir=backup_dir)
+        with os.fdopen(fd, "wb") as f:
+            f.write(destination.read_bytes())
+        os.chmod(backup, 0o600)
+        fd, temporary = tempfile.mkstemp(prefix=".cockpit-system-", dir=destination.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(source)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(temporary, 0o755)
+            os.replace(temporary, destination)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return {"version": tag[1:], "backup": backup, "already": False}
+    finally:
+        os.close(lock)
+
+def preflight(log):
+    info = osinfo()
+    warnings, errors = [], []
+    if info["id"] != "ubuntu":
+        errors.append("One-click release upgrades currently support Ubuntu only. Debian requires the official interactive release procedure.")
+    if not shutil.which("do-release-upgrade"):
+        errors.append("Ubuntu release upgrader is not installed.")
+    free = shutil.disk_usage("/").free
+    if free < 5 * 1024**3:
+        errors.append("Less than 5 GiB is free on the root filesystem.")
+    rc, update = capture(APT + ["-o", "APT::Update::Error-Mode=any", "update"], 300)
+    log.write("Package index refresh:\n" + update)
+    if rc:
+        errors.append("Package indexes could not be refreshed successfully.")
+    rc, audit = capture(["dpkg", "--audit"])
+    if rc or audit.strip():
+        errors.append("dpkg reports unfinished package configuration; inspect the log.")
+    log.write("dpkg audit:\n" + (audit or "(clean)\n"))
+    rc, simulation = capture(APT + ["--simulate", "--with-new-pkgs", "--no-remove", "upgrade"])
+    log.write("\nPackage simulation:\n" + simulation)
+    m = re.search(r"(?m)^(\d+) upgraded, (\d+) newly installed, (\d+) to remove and (\d+) not upgraded\.", simulation)
+    if rc or not m:
+        errors.append("Could not reliably determine package upgrade status.")
+    elif any(int(x) for x in m.groups()):
+        errors.append("Install all available package upgrades and resolve held-back packages before a release upgrade.")
+    rc, held = capture(["apt-mark", "showhold"])
+    if rc:
+        errors.append("Could not check held packages.")
+    elif held.strip():
+        errors.append("Held packages are present; review and resolve them before upgrading.")
+        log.write("\nHeld packages:\n" + held)
+    target = ""
+    if info["id"] == "ubuntu" and shutil.which("do-release-upgrade"):
+        rc, check = capture(["do-release-upgrade", "-c"], 240)
+        log.write("\nOfficial Ubuntu release check:\n" + check)
+        m = re.search(r"New release ['\"](\d{2}\.\d{2})['\"] available", check)
+        if rc or not m:
+            errors.append("No next supported Ubuntu release was confirmed by the official upgrader.")
+        else:
+            target = m.group(1)
+    warnings.append("Backups cannot be verified by this tool. A 5 GiB space check does not guarantee enough space. Third-party repositories may be disabled; packages may be removed and the system may reboot.")
+    log.write("\nWarnings:\n" + "\n".join(warnings) + "\n")
+    if errors:
+        log.write("\nPreflight blockers:\n" + "\n".join(errors) + "\n")
+    result = {"timestamp": time.time(), "os": info, "target": target, "ready": not errors and bool(target),
+              "freeBytes": free, "warnings": warnings, "errors": errors}
+    write_json(STATE / "preflight.json", result)
+    return result
+
+def job(action, target=""):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ident = now.strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
+    record = {"id": ident, "action": action, "started": now.isoformat(), "status": "running", "pid": os.getpid()}
+    try:
+        lock = take_lock()
+    except RuntimeError as e:
+        if str(e) != "Another Cockpit System operation is running.":
+            raise
+        record.update(status="skipped", error=str(e), finished=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        write_json(LOGS / (ident + ".json"), record)
+        raise
+    legacy_lock = None
+    try:
+        write_json(RUN / "current.json", record)
+        write_json(LOGS / (ident + ".json"), record)
+        with open(LOGS / (ident + ".log"), "x", encoding="utf-8", buffering=1) as log:
+            os.chmod(LOGS / (ident + ".log"), 0o600)
+            try:
+                if osinfo()["id"] not in ("debian", "ubuntu"):
+                    raise RuntimeError("Package operations support Debian and Ubuntu only.")
+                if Path("/root/daily-self-patch").is_file():
+                    legacy_lock = os.open("/run/lock/daily-self-patch.lock",
+                        os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                    if not stat.S_ISREG(os.fstat(legacy_lock).st_mode):
+                        raise RuntimeError("Unsafe legacy patch lock.")
+                    try:
+                        fcntl.flock(legacy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise RuntimeError("The existing daily self-patch operation is running; try again later.")
+                if action in ("update", "upgrade", "scheduled", "preflight"):
+                    (STATE / "preflight.json").unlink(missing_ok=True)
+                if action in ("update", "scheduled"):
+                    execute(APT + ["-o", "APT::Update::Error-Mode=any", "update"], log)
+                if action in ("upgrade", "scheduled"):
+                    execute(APT + ["--assume-yes", "--with-new-pkgs", "--no-remove", "upgrade"], log)
+                if action == "preview":
+                    execute(APT + ["--simulate", "--with-new-pkgs", "--no-remove", "upgrade"], log)
+                if action == "preflight":
+                    preflight(log)
+                if action == "release":
+                    if not TARGET.fullmatch(target):
+                        raise RuntimeError("Invalid target release.")
+                    try:
+                        old = json.loads((STATE / "preflight.json").read_text())
+                    except (OSError, ValueError):
+                        raise RuntimeError("A successful preflight is required.")
+                    if not old.get("ready") or old.get("target") != target or not 0 <= time.time() - old["timestamp"] <= 1800:
+                        raise RuntimeError("Preflight is missing, stale, or for a different release.")
+                    (STATE / "preflight.json").unlink(missing_ok=True)
+                    check = preflight(log)
+                    if not check["ready"] or check["target"] != target:
+                        raise RuntimeError("Preflight changed; release upgrade was not started.")
+                    (STATE / "preflight.json").unlink(missing_ok=True)
+                    log.write("\nStarting noninteractive Ubuntu release upgrade. This can remove packages and may reboot.\n")
+                    execute(["do-release-upgrade", "-f", "DistUpgradeViewNonInteractive"], log)
+                record["status"] = "ok"
+                log.write("\nCompleted successfully.\n")
+            except Exception as e:
+                record["status"], record["error"] = "failed", str(e)
+                log.write("\nFAILED: " + str(e) + "\n")
+        record["finished"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        write_json(LOGS / (ident + ".json"), record)
+        if record["status"] == "failed":
+            raise RuntimeError(record.get("error", "Operation failed."))
+    finally:
+        if legacy_lock is not None:
+            os.close(legacy_lock)
+        (RUN / "current.json").unlink(missing_ok=True)
+        os.close(lock)
+
+def read_log(ident):
+    if not RUN_ID.fullmatch(ident):
+        raise RuntimeError("Invalid log ID.")
+    p = LOGS / (ident + ".log")
+    if p.is_symlink() or not p.is_file():
+        raise RuntimeError("Log is unavailable.")
+    with p.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - 128 * 1024))
+        return f.read().decode("utf-8", "replace")
+
+def clear():
+    lock = take_lock()
+    count = 0
+    try:
+        for p in LOGS.iterdir():
+            if p.suffix in (".json", ".log") and RUN_ID.fullmatch(p.stem) and not p.is_symlink() and p.is_file():
+                p.unlink()
+                count += 1
+    finally:
+        os.close(lock)
+    return {"removed": count}
+
+def main(args):
+    if os.geteuid() != 0:
+        raise RuntimeError("Administrative access is required.")
+    if args == ["status"]:
+        print(json.dumps(status()))
+    elif args == ["updates"]:
+        print(json.dumps(updates_info()))
+    elif args == ["release-availability"]:
+        print(json.dumps(release_availability()))
+    elif len(args) == 2 and args[0] == "self-update":
+        print(json.dumps(self_update(args[1])))
+    elif len(args) == 2 and args[0] == "log":
+        print(read_log(args[1]))
+    elif args == ["clear"]:
+        print(json.dumps(clear()))
+    elif len(args) in (2, 3) and args[0] == "schedule":
+        schedule(args[1], args[2] if len(args) == 3 else "")
+        print(json.dumps(schedule_info()))
+    elif len(args) == 1 and args[0] in ("update", "upgrade", "preview", "scheduled", "preflight"):
+        job(args[0])
+    elif len(args) == 2 and args[0] == "release":
+        job("release", args[1])
+    else:
+        raise RuntimeError("Invalid operation.")
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

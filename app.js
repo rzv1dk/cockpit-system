@@ -1,0 +1,345 @@
+"use strict";
+
+const VERSION = "0.1.1";
+function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+        if (v === null || v === undefined || v === false) continue;
+        if (k === "class") el.className = v;
+        else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+        else if (k === "value") el.value = v;
+        else if (k === "checked" || k === "disabled") el[k] = !!v;
+        else el.setAttribute(k, v === true ? "" : v);
+    }
+    for (const child of children.flat(Infinity)) {
+        if (child === null || child === undefined || child === false) continue;
+        el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return el;
+}
+const button = (label, action, opts = {}) => h("button", {
+    class: `btn ${opts.kind || ""}`, type: "button", onclick: action, disabled: opts.disabled,
+}, label);
+const badge = (label, kind = "") => h("span", { class: `badge ${kind}` }, label);
+const panel = (title, ...content) => h("div", { class: "panel" }, h("div", { class: "panel-title" }, title), h("div", { class: "panel-body" }, ...content));
+const banner = (kind, ...content) => h("div", { class: `banner ${kind}` }, h("div", { class: "txt" }, ...content));
+const state = {
+    page: "overview", admin: null, data: null, error: "", busy: false, scheduleTime: "02:30",
+    packages: null, packagesError: "", packagesBusy: false, packagesChecked: 0, packagesMarker: "",
+    releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
+    github: null, githubError: "", githubBusy: false,
+};
+let poll = null;
+
+function toast(message, bad = false) {
+    let box = document.querySelector(".toasts");
+    if (!box) { box = h("div", { class: "toasts" }); document.body.append(box) }
+    const t = h("div", { class: `toast ${bad ? "bad" : ""}`, role: "status" }, message);
+    box.append(t); setTimeout(() => t.remove(), bad ? 10000 : 4000);
+}
+function modal(title, content, label, action) {
+    const err = h("div", { class: "err", role: "alert" });
+    const submit = action ? button(label, save, { kind: "primary" }) : null;
+    const overlay = h("div", { class: "overlay" },
+        h("div", { class: "modal", role: "dialog", "aria-label": title },
+            h("div", { class: "modal-head" }, title),
+            h("div", { class: "modal-body" }, content),
+            h("div", { class: "modal-foot" }, err, button(action ? "Cancel" : "Close", () => overlay.remove()), submit)));
+    async function save() {
+        err.textContent = ""; submit.disabled = true;
+        try { await action(); overlay.remove() }
+        catch (e) { err.textContent = e.message }
+        finally { submit.disabled = false }
+    }
+    document.body.append(overlay);
+}
+async function refresh() {
+    clearTimeout(poll);
+    if (state.admin !== true) { render(); return }
+    try {
+        state.data = await SYS.status(); state.error = "";
+        if (state.data.schedule?.enabled) state.scheduleTime = state.data.schedule.time;
+        const marker = (state.data.history || []).find(r => ["update", "upgrade", "scheduled", "preflight", "release"].includes(r.action));
+        const signature = marker ? `${marker.id}:${marker.status}` : "";
+        if (!state.data.running && state.data.version === VERSION) {
+            if (!state.packagesBusy && (!state.packagesChecked || signature !== state.packagesMarker || Date.now() - state.packagesChecked > 300000)) {
+                state.packagesMarker = signature;
+                checkPackages();
+            }
+            if (!state.releaseBusy && (!state.releaseChecked || Date.now() - state.releaseChecked > 6 * 60 * 60 * 1000)) checkRelease();
+        }
+    } catch (e) { state.error = e.message }
+    render();
+    poll = setTimeout(() => { if (document.hidden) { poll = setTimeout(refresh, 15000) } else refresh() }, state.data?.running ? 4000 : 20000);
+}
+async function checkPackages() {
+    if (state.packagesBusy || state.data?.running || state.data?.version !== VERSION) return;
+    state.packagesBusy = true; state.packagesError = ""; render();
+    try { state.packages = await SYS.updates() }
+    catch (e) { state.packages = null; state.packagesError = e.message }
+    finally { state.packagesChecked = Date.now(); state.packagesBusy = false; render() }
+}
+async function checkRelease() {
+    if (state.releaseBusy || state.data?.running || state.data?.version !== VERSION) return;
+    state.releaseBusy = true; state.releaseError = ""; render();
+    try { state.releaseAvailable = await SYS.releaseAvailability() }
+    catch (e) { state.releaseAvailable = null; state.releaseError = e.message }
+    finally { state.releaseChecked = Date.now(); state.releaseBusy = false; render() }
+}
+async function checkGithub() {
+    if (state.githubBusy) return;
+    state.githubBusy = true; state.githubError = ""; render();
+    try { state.github = await SYS.githubLatest() }
+    catch (e) { state.github = null; state.githubError = e.message }
+    finally { state.githubBusy = false; render() }
+}
+function updateFromGithub() {
+    const tag = state.github?.tag;
+    if (!tag || SYS.compareVersions(VERSION, tag) !== -1) return;
+    modal("Update System from GitHub", [
+        h("p", {}, `Install ${tag} from the public rzv1dk/cockpit-system release? Downloaded files are checked against SHA256SUMS over HTTPS, but are not independently signed.`),
+        banner("warn", "Only continue if you trust this GitHub repository: the updated helper runs with administrative privileges. Existing helper and interface files are backed up. Keep this page open until the update completes. If an update fails partway, the helper and interface may temporarily have different versions. A scheduled job starting while the helper is replaced may be skipped."),
+    ], "Install update", async () => {
+        state.busy = true; render();
+        try {
+            await SYS.updateFromGithub(tag);
+            toast("System updated; reloading.");
+            window.location.reload();
+        } finally { state.busy = false; render() }
+    });
+}
+async function action(fn, message) {
+    state.busy = true; render();
+    try { await fn(); if (message) toast(message) }
+    catch (e) { toast(e.message, true) }
+    finally {
+        state.busy = false;
+        await refresh();
+        setTimeout(refresh, 1500);
+    }
+}
+function confirmStart(kind) {
+    const update = kind === "update";
+    const message = update
+        ? "Refresh package indexes with apt-get update? This downloads repository metadata but does not install package upgrades."
+        : "Install available package updates with apt-get upgrade? New dependencies may be installed, package removals are blocked, and existing configuration files are kept where possible. Package scripts can restart services. This action does not itself request a reboot.";
+    modal(update ? "Refresh package lists" : "Install package updates", h("p", {}, message), update ? "Refresh" : "Install updates",
+        () => action(() => SYS.start(kind), update ? "Package list refresh started." : "Package upgrade started."));
+}
+function preflightStart() {
+    modal("Release upgrade preflight", [
+        h("p", {}, "Check package and dpkg state, root free space, held packages and the next release offered by Ubuntu. This does not perform the release upgrade."),
+        h("p", {}, "The check refreshes APT package indexes, contacts Ubuntu and can take several minutes. It cannot verify your backup."),
+    ], "Run preflight", () => action(() => SYS.start("preflight"), "Preflight started; see Logs for details."));
+}
+function releaseStart(data) {
+    const target = data.preflight.target;
+    const form = { backup: false, consequences: false, typed: "" };
+    const content = [
+        banner("warn", h("b", {}, `Upgrade to Ubuntu ${target}. `),
+            "This one-click upgrade uses Ubuntu’s noninteractive frontend. It automatically accepts prompts, can remove packages, disable third-party repositories, interrupt services and may reboot. It cannot be rolled back automatically."),
+        h("p", {}, "Take and verify a restorable backup or Proxmox snapshot first. The preflight cannot verify that backup. Keep console access available."),
+        h("label", { class: "check" }, h("input", { type: "checkbox", onchange: e => { form.backup = e.target.checked } }), "I have verified a restorable backup or snapshot."),
+        h("label", { class: "check" }, h("input", { type: "checkbox", onchange: e => { form.consequences = e.target.checked } }), "I understand packages may be removed and the system may reboot."),
+        h("p", {}, `Type ${target} to confirm:`),
+        h("input", { type: "text", autocomplete: "off", oninput: e => { form.typed = e.target.value } }),
+    ];
+    modal("Confirm Ubuntu release upgrade", content, "Start release upgrade", async () => {
+        if (!form.backup || !form.consequences || form.typed !== target) throw new Error("Confirm both warnings and type the target release exactly.");
+        await SYS.start("release", target);
+        toast("Release upgrade started. Monitor the log and keep console access available.");
+        await refresh(); setTimeout(refresh, 1500);
+    });
+}
+function showLog(entry) {
+    const output = h("pre", { class: "cmd", "aria-label": "Operation log" }, "Loading…");
+    async function update() {
+        try { output.textContent = await SYS.log(entry.id) }
+        catch (e) { output.textContent = e.message }
+    }
+    modal(`Log — ${entry.action}`, [h("p", { class: "help" }, "Showing the last 128 KiB; the complete log remains on disk."), button("Refresh log", update), output], null, null);
+    update();
+}
+function clearLogs() {
+    modal("Clear logs and history", h("p", {}, "Permanently delete all System plugin log files and their history records? Package settings, schedules and the release preflight are kept. Clearing is refused while an operation is running."),
+        "Clear logs", async () => {
+            const r = await SYS.clear();
+            toast(`Removed ${r.removed} log and history files.`);
+            await refresh();
+        });
+}
+function scheduleEnable() {
+    const time = state.scheduleTime;
+    const duplicate = state.data?.legacyPatchTimer === "active" || state.data?.aptDailyTimer === "active";
+    modal("Enable daily package updates", [
+        h("p", {}, `Run apt-get update and apt-get upgrade daily at ${time}, using the server's local time? This does not schedule release upgrades or automatically reboot.`),
+        duplicate ? banner("warn", "Another automatic patch timer is active. Schedules may overlap; the existing daily-self-patch timer may reboot this container. The System plugin does not disable it.") : null,
+        state.data?.cron !== "active" ? banner("warn", "Cron is not running, so this schedule will not run until cron is started separately.") : null,
+    ], "Enable schedule", async () => { await SYS.schedule("enable", time); toast("Daily schedule enabled."); await refresh() });
+}
+function scheduleDisable() {
+    modal("Disable System schedule", h("p", {}, "Disable only the System plugin schedule? Shared cron and other update timers are unchanged."),
+        "Disable schedule", async () => { await SYS.schedule("disable"); toast("Daily schedule disabled."); await refresh() });
+}
+function title(name, description) {
+    return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, name), h("p", {}, description)));
+}
+function warnings(d) {
+    return [
+        d && d.version !== VERSION ? banner("bad", `The privileged helper (${d.version || "unknown"}) and web interface (${VERSION}) do not match. Updating operations are disabled until the versions match; use Settings to retry the GitHub update or inspect backups.`) : null,
+        d?.legacyPatchTimer === "active" ? banner("warn", "The existing daily-self-patch timer is active. It is separate from the System plugin and may reboot this container. Enabling another schedule can duplicate updates.") : null,
+        d?.rebootRequired ? banner("warn", "A package has requested a reboot. The System plugin does not reboot automatically for routine package updates.") : null,
+        d?.running ? banner("info", `Operation running: ${d.running.action}. Open Logs to review its output.`) : null,
+        d?.history?.some(r => r.status === "interrupted") ? banner("bad", "A previous operation was interrupted. Inspect its log and package state before retrying.") : null,
+    ];
+}
+function packageSummary(detail = false) {
+    const p = state.packages;
+    const summary = state.packagesBusy ? "Checking installed and cached package data…"
+        : state.packagesError ? `Unable to check: ${state.packagesError}`
+        : !p ? "Package update status has not been checked."
+        : p.upgraded || p.new ? `${p.upgraded} package update${p.upgraded === 1 ? "" : "s"} ready; ${p.new} new dependenc${p.new === 1 ? "y" : "ies"}.`
+        : p.held ? "No package upgrades are currently installable." : "No package upgrades are currently due.";
+    return panel("Available package updates", h("p", {}, summary),
+        p && p.held ? banner("warn", `${p.held} package${p.held === 1 ? "" : "s"} not upgraded; these may be held back or phased. Review the full APT preview.`) : null,
+        p && !p.complete ? banner("warn", "The package list may be incomplete. Use the full preview log before upgrading.") : null,
+        p?.checkedAt ? h("p", { class: "sub" }, `Checked ${new Date(p.checkedAt).toLocaleString()}.`) : null,
+        h("p", { class: "help" }, "Based on a read-only APT simulation and the currently cached package indexes. Refresh package lists to check newer repository metadata."),
+        button(state.packagesBusy ? "Checking…" : "Check cached package list", checkPackages,
+            { disabled: state.packagesBusy || !!state.data?.running || state.data?.version !== VERSION }),
+        detail && p?.packages?.length ? h("table", { class: "grid" },
+            h("thead", {}, h("tr", {}, h("th", {}, "Package"), h("th", {}, "Installed"), h("th", {}, "Candidate"), h("th", {}, "Action"))),
+            h("tbody", {}, p.packages.slice(0, 500).map(pkg => h("tr", {},
+                h("td", { class: "mono" }, pkg.name), h("td", {}, pkg.installed || "—"),
+                h("td", {}, pkg.candidate), h("td", {}, pkg.action))))) : null,
+        detail && p?.packages?.length > 500 ? h("p", { class: "help" }, "Showing the first 500 packages; use the full APT preview for the remainder.") : null);
+}
+function releaseSummary() {
+    const r = state.releaseAvailable;
+    const text = state.releaseBusy ? "Checking the official release source…"
+        : state.releaseError ? `Release check failed: ${state.releaseError}`
+        : !r ? "Release availability has not been checked."
+        : r.state === "available" ? `Release ${r.version}${r.codename ? ` (${r.codename})` : ""} is available. ${r.message}`
+        : r.message;
+    return panel("Distribution release", h("p", {}, text),
+        state.releaseChecked ? h("p", { class: "sub" }, `Checked ${new Date(state.releaseChecked).toLocaleString()}.`) : null,
+        h("p", { class: "help" }, "Release availability is not an upgrade preflight. Ubuntu reports the next release offered by its current policy. Debian reports the official stable version for guidance only."),
+        button(state.releaseBusy ? "Checking…" : "Check release availability", checkRelease,
+            { disabled: state.releaseBusy || !!state.data?.running || state.data?.version !== VERSION }));
+}
+function overview(d) {
+    return [title("Overview", "Patching and release upgrades for Debian and Ubuntu."), warnings(d),
+        panel("System", h("p", {}, d.os.name, ` · ${d.os.host}`),
+            h("p", {}, "Cron: ", badge(d.cron === "active" ? "Running" : "Not running", d.cron === "active" ? "ok" : "bad"),
+                ` · starts at boot: ${d.cronEnabled === "enabled" ? "yes" : "no"}`),
+            h("p", {}, "System plugin schedule: ", badge(d.schedule.enabled ? `Daily ${d.schedule.time}` : "Disabled", d.schedule.enabled ? "ok" : "")),
+            h("p", { class: "help" }, "Routine updates use apt-get upgrade without package removals. Release upgrades are separate and are never scheduled.")),
+        packageSummary(), releaseSummary()];
+}
+function updates(d) {
+    const osSupported = ["debian", "ubuntu"].includes(d.os.id);
+    const supported = osSupported && d.version === VERSION;
+    return [title("Package Updates", "Refresh package lists and install available updates."), warnings(d),
+        osSupported ? null : banner("bad", "Package operations are available only on Debian and Ubuntu."),
+        panel("APT operations", h("div", { class: "row" },
+            button("Refresh package lists", () => confirmStart("update"), { disabled: !supported || state.busy || state.packagesBusy || state.releaseBusy || !!d.running }),
+            button("Preview available updates", () => action(() => SYS.start("preview"), "Update preview started; see Logs."), { disabled: !supported || state.busy || state.packagesBusy || state.releaseBusy || !!d.running }),
+            button("Install available updates", () => confirmStart("upgrade"), { kind: "primary", disabled: !supported || state.busy || state.packagesBusy || state.releaseBusy || !!d.running })),
+            h("p", { class: "help" }, "Refresh package lists before installing updates. Logs include command output and failures. Package upgrades may restart services; held-back packages can remain.")),
+        packageSummary(true)];
+}
+function release(d) {
+    const p = d.preflight;
+    const ready = d.version === VERSION && d.os.id === "ubuntu" && p?.ready && p.fresh && p.os?.version === d.os.version && p.os?.host === d.os.host;
+    return [title("Release Upgrade", "Check the next supported operating-system release before upgrading."), warnings(d),
+        releaseSummary(),
+        panel("Preflight",
+            h("p", {}, "Checks package state, dpkg audit, held packages, root free space and the next release offered by Ubuntu. Preflight results expire after 30 minutes and are checked again before the upgrade."),
+            d.os.id === "debian" ? banner("warn", "Debian release upgrades require the official interactive procedure and repository review. This version does not perform one-click Debian release upgrades.") : null,
+            d.os.id !== "ubuntu" && d.os.id !== "debian" ? banner("bad", "This operating system is not supported for release upgrades.") : null,
+            button("Run preflight", preflightStart, { disabled: d.version !== VERSION || !["debian", "ubuntu"].includes(d.os.id) || state.busy || state.packagesBusy || state.releaseBusy || !!d.running }),
+            d.os.id === "ubuntu" && !d.releaseTool ? banner("warn", "The Ubuntu release upgrader is not installed. Install ubuntu-release-upgrader-core before running a release upgrade.") : null,
+            p ? [
+                h("p", {}, p.ready && p.fresh ? badge(`Ready for Ubuntu ${p.target}`, "ok") : badge(p.ready ? "Preflight expired" : "Preflight blocked", "bad")),
+                (p.errors || []).map(x => h("p", { class: "err" }, x)),
+                (p.warnings || []).map(x => h("p", { class: "help" }, x)),
+            ] : h("p", { class: "help" }, "No preflight has been run."),
+            h("p", {}, button("Start Ubuntu release upgrade", () => releaseStart(d), { kind: "danger solid", disabled: !ready || state.busy || state.packagesBusy || state.releaseBusy || !!d.running })),
+            h("p", { class: "help" }, "Only the next release offered by the official tool is supported; reaching a later version may require multiple upgrades. Preflight does not verify backups, predict release-upgrade package removals, validate third-party repositories or guarantee upgrade success."))];
+}
+function schedulePage(d) {
+    return [title("Automatic Updates", "Manage the System plugin schedule without changing other schedulers."), warnings(d),
+        panel("Daily schedule", d.schedule.error ? banner("bad", d.schedule.error) : null,
+            h("p", {}, d.schedule.enabled ? `Enabled daily at ${d.schedule.time} (server time).` : "Disabled."),
+            h("label", {}, "Time (server local time) ", h("input", { type: "time", value: state.scheduleTime, oninput: e => { state.scheduleTime = e.target.value } })),
+            h("div", { class: "row mt" },
+                button(d.schedule.enabled ? "Change schedule" : "Enable schedule", scheduleEnable, { disabled: d.version !== VERSION || !["debian", "ubuntu"].includes(d.os.id) || state.busy || !!d.schedule.error }),
+                d.schedule.enabled ? button("Disable schedule", scheduleDisable, { disabled: d.version !== VERSION || state.busy }) : null),
+            h("p", { class: "help" }, "Uses its own /etc/cron.d/cockpit-system entry. Shared cron and all other update timers are left unchanged. Routine scheduled updates do not intentionally reboot."))];
+}
+function logsPage(d) {
+    return [title("Logs", "Review package and preflight output."), warnings(d),
+        panel("Operation history", button("Clear logs", clearLogs, { disabled: d.version !== VERSION || !!d.running || state.busy }),
+            h("p", { class: "help" }, "Clearing deletes this plugin's completed log files and history only. It is refused during a running operation. Logs are restricted to administrators and may contain repository URLs or other sensitive system details."),
+            d.history.length ? h("table", { class: "grid" }, h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "Action"), h("th", {}, "Result"), h("th", {}))),
+                h("tbody", {}, d.history.map(r => h("tr", {},
+                    h("td", {}, r.started ? new Date(r.started).toLocaleString() : r.id),
+                    h("td", {}, r.action), h("td", {}, badge(r.status, r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : "info"),
+                        r.error ? h("div", { class: "sub" }, r.error) : null),
+                    h("td", {}, r.status === "skipped" ? null : button("View", () => showLog(r))))))) : h("div", { class: "empty" }, "No operation logs yet."))];
+}
+function settingsPage(d) {
+    const cmp = state.github ? SYS.compareVersions(VERSION, state.github.tag) : null;
+    const message = state.githubBusy ? "Checking GitHub…"
+        : state.githubError ? `GitHub check failed: ${state.githubError}`
+        : !state.github ? "GitHub has not been checked."
+        : cmp === null ? `Latest release: ${state.github.tag}; versions could not be compared.`
+        : cmp < 0 ? `Update available: ${state.github.tag}.`
+        : cmp === 0 ? `Installed version matches GitHub release ${state.github.tag}.`
+        : `Installed version is newer than GitHub release ${state.github.tag}.`;
+    return [title("Settings", "Version information and GitHub updates."), warnings(d),
+        panel("System web interface and helper",
+            h("p", {}, `Interface version: ${VERSION} · Helper version: ${d.version || "unknown"}`),
+            h("p", {}, message),
+            h("div", { class: "row" },
+                button(state.githubBusy ? "Checking…" : "Check GitHub", checkGithub, { disabled: state.githubBusy || state.busy }),
+                button("Update from GitHub", updateFromGithub, { kind: "primary",
+                    disabled: cmp !== -1 || state.githubBusy || state.busy || !!d.running })),
+            h("p", { class: "help" }, "Only newer published releases from rzv1dk/cockpit-system are offered. Updates verify SHA256SUMS over HTTPS, back up both components, and require confirmation. Checksums are not independent signatures."))];
+}
+const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, settings: settingsPage };
+const labels = { overview: "Overview", updates: "Package Updates", release: "Release Upgrade", schedule: "Automatic Updates", logs: "Logs", settings: "Settings" };
+function render() {
+    const root = document.getElementById("app");
+    if (!root) return;
+    let body;
+    if (state.admin !== true) body = [title("System", "Administrative access is required."), banner("warn", "Turn on administrative access in Cockpit's top bar to manage updates.")];
+    else if (!state.data) body = [title("System", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
+    else body = [state.error ? banner("bad", state.error) : null, (pages[state.page] || overview)(state.data)];
+    root.replaceChildren(
+        h("header", { class: "topbar" }, h("div", { class: "brand" }, h("span", { class: "logo" }, "S"), "System", h("span", { class: "chip" }, VERSION)),
+            h("span", { class: "spacer" }), button("Refresh", refresh)),
+        h("div", { class: "main" },
+            h("nav", { class: "sidebar" }, h("div", { class: "sec" }, "System"), Object.entries(labels).map(([id, text]) =>
+                h("a", { class: state.page === id ? "active" : "", href: `#/${id}`, onclick: e => { e.preventDefault(); cockpit.location.go([id]) } }, text))),
+            h("main", { class: "content" }, body)));
+}
+function route() { const p = cockpit.location.path[0]; state.page = pages[p] ? p : "overview"; render() }
+function watchSuperuser() {
+    try {
+        const proxy = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");
+        const update = () => {
+            const before = state.admin;
+            state.admin = proxy.Current === "init" ? null : proxy.Current !== "none";
+            if (before !== state.admin) refresh();
+        };
+        proxy.wait(update); proxy.addEventListener("changed", update);
+    } catch (_) { state.admin = false; render() }
+}
+document.addEventListener("DOMContentLoaded", () => {
+    let style = "auto";
+    try { style = localStorage.getItem("shell:style") || "auto" } catch (_) {}
+    document.documentElement.classList.toggle("dark", style === "dark" || (style === "auto" && matchMedia("(prefers-color-scheme: dark)").matches));
+    cockpit.addEventListener("locationchanged", route);
+    route(); watchSuperuser();
+});

@@ -1,0 +1,70 @@
+name: Test and release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check syntax and versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check app.js
+          node --check system.js
+          python3 -m json.tool manifest.json > /dev/null
+          python3 -c 'compile(open("cockpit-system-runner").read(), "runner", "exec"); compile(open("updater.py").read(), "updater", "exec")'
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "const VERSION = \"$version\";" app.js
+          grep -Fx "VERSION = \"$version\"" cockpit-system-runner
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then [[ "$GITHUB_REF_NAME" == "v$version" ]]; fi
+      - name: Simulated safety tests
+        run: |
+          python3 test-runner.py
+          node test-ui.js
+          sudo python3 test-updater.py
+      - name: Build release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          mkdir -p build/stage/cockpit-system
+          install -m 0644 app.js system.js app.css index.html manifest.json README.md VERSION updater.py build/stage/cockpit-system/
+          install -m 0755 cockpit-system-runner build/stage/cockpit-system/
+          tar -C build/stage -czf "build/cockpit-system-v${version}.tar.gz" cockpit-system
+          (cd build && sha256sum "cockpit-system-v${version}.tar.gz" > SHA256SUMS)
+          (cd build && sha256sum -c SHA256SUMS)
+          python3 test-release-bundle.py "build/cockpit-system-v${version}.tar.gz" build/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cockpit-system-release
+          path: |
+            build/*.tar.gz
+            build/SHA256SUMS
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cockpit-system-release
+          path: build
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/*.tar.gz build/SHA256SUMS \
+            --title "System $GITHUB_REF_NAME" --generate-notes \
+            --notes "Safety note: automated simulated tests passed, but this version has not been tested in a real browser or with a real distribution release upgrade. Ubuntu release upgrades can remove packages, interrupt services or reboot. Debian distribution upgrades remain guided only."

@@ -1,0 +1,177 @@
+#!/usr/bin/python3
+"""Disposable mocked tests: no real package, service, account or cron changes."""
+import importlib.machinery
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.dont_write_bytecode = True
+m = importlib.machinery.SourceFileLoader("cockpit_system_test", str(Path(__file__).with_name("cockpit-system-runner"))).load_module()
+
+with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
+    root = Path(folder)
+    m.STATE, m.LOGS, m.RUN, m.CRON = root / "state", root / "logs", root / "run", root / "cron"
+    m.osinfo = lambda: {"id": "ubuntu", "version": "26.04", "name": "Ubuntu", "host": "test"}
+    m.shutil.which = lambda cmd: "/usr/bin/do-release-upgrade"
+    m.shutil.disk_usage = lambda p: SimpleNamespace(free=12 * 1024**3)
+    m.systemctl = lambda *args: "inactive"
+    calls = []
+    hold = [False]
+    offered = ["26.10"]
+    def fake_capture(args, timeout=180, limit=65536):
+        calls.append(("capture", args))
+        if args[0] == "dpkg":
+            return 0, ""
+        if args[0] == "apt-mark":
+            return 0, "held-package\n" if hold[0] else ""
+        if args[0] == "do-release-upgrade":
+            return 0, f"New release '{offered[0]}' available.\n"
+        if "--simulate" in args:
+            return 0, "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"
+        return 0, "Updated indexes\n"
+    def fake_execute(args, log, timeout=None):
+        calls.append(("execute", args))
+        log.write("simulated command\n")
+    m.capture, m.execute = fake_capture, fake_execute
+
+    summary = m.updates_info()
+    assert summary["upgraded"] == 0 and summary["new"] == 0 and summary["held"] == 0 and summary["complete"]
+    def updates_capture(args, timeout=180, limit=65536):
+        return 0, ("Inst example [1.0] (2.0 Ubuntu:stable [amd64])\n"
+                   "Inst new-dependency (3.0 Ubuntu:stable [amd64])\n"
+                   "1 upgraded, 1 newly installed, 0 to remove and 2 not upgraded.\n")
+    m.capture = updates_capture
+    summary = m.updates_info()
+    assert summary["upgraded"] == 1 and summary["new"] == 1 and summary["held"] == 2
+    assert [p["name"] for p in summary["packages"]] == ["example", "new-dependency"]
+    assert summary["packages"][0]["installed"] == "1.0" and summary["packages"][1]["action"] == "new dependency"
+    m.capture = lambda *args, **kwargs: (1, "Could not read package lists")
+    try:
+        m.updates_info()
+        raise AssertionError("failed simulation reported as no updates")
+    except RuntimeError:
+        pass
+    m.capture = lambda *args, **kwargs: (0, "New release '26.10' available.\n")
+    assert m.release_availability()["state"] == "available"
+    m.capture = lambda *args, **kwargs: (1, "No new release found.\n")
+    assert m.release_availability()["state"] == "none"
+    m.capture = lambda *args, **kwargs: (1, "Failed to connect\nNo new release found.\n")
+    assert m.release_availability()["state"] == "unknown"
+    m.osinfo = lambda: {"id": "debian", "version": "12", "name": "Debian", "host": "test"}
+    m.https_bytes = lambda *args, **kwargs: b"Version: 13.2\nCodename: trixie\n"
+    assert m.release_availability()["state"] == "available"
+    m.osinfo = lambda: {"id": "ubuntu", "version": "26.04", "name": "Ubuntu", "host": "test"}
+    m.capture = fake_capture
+
+    assert not m.schedule_info()["enabled"]
+    m.schedule("enable", "02:45")
+    assert m.schedule_info() == {"enabled": True, "time": "02:45"}
+    original = m.CRON.read_text()
+    m.CRON.write_text(original + "# externally edited\n")
+    try:
+        m.schedule("disable")
+        raise AssertionError("modified schedule must be preserved")
+    except RuntimeError:
+        pass
+    assert m.CRON.read_text() == original + "# externally edited\n"
+    m.CRON.write_text(original)
+    m.schedule("disable")
+    assert not m.CRON.exists()
+    other = root / "other-cron"
+    other.write_text(original)
+    m.CRON.symlink_to(other)
+    try:
+        m.schedule("disable")
+        raise AssertionError("symlink schedule accepted")
+    except RuntimeError:
+        pass
+    assert other.read_text() == original
+    m.CRON.unlink()
+    try:
+        m.schedule("enable", "25:90")
+        raise AssertionError("invalid schedule accepted")
+    except RuntimeError:
+        pass
+
+    m.ensure()
+    try:
+        m.job("release", "26.10")
+        raise AssertionError("release without preflight accepted")
+    except RuntimeError:
+        pass
+    assert not any(a[0] == "execute" and a[1][0] == "do-release-upgrade" for a in calls)
+    m.job("preflight")
+    pre = json.loads((m.STATE / "preflight.json").read_text())
+    assert pre["ready"] and pre["target"] == "26.10"
+    m.job("release", "26.10")
+    assert any(a[0] == "execute" and a[1] == ["do-release-upgrade", "-f", "DistUpgradeViewNonInteractive"] for a in calls)
+    assert not (m.STATE / "preflight.json").exists()
+    m.job("preflight")
+    pre = json.loads((m.STATE / "preflight.json").read_text())
+    pre["timestamp"] -= 3601
+    m.write_json(m.STATE / "preflight.json", pre)
+    before = len([a for kind, a in calls if kind == "execute" and a[0] == "do-release-upgrade"])
+    try:
+        m.job("release", "26.10")
+        raise AssertionError("stale preflight accepted")
+    except RuntimeError:
+        pass
+    assert len([a for kind, a in calls if kind == "execute" and a[0] == "do-release-upgrade"]) == before
+    m.job("preflight")
+    offered[0] = "27.04"
+    try:
+        m.job("release", "26.10")
+        raise AssertionError("changed target accepted")
+    except RuntimeError:
+        pass
+    assert len([a for kind, a in calls if kind == "execute" and a[0] == "do-release-upgrade"]) == before
+    offered[0] = "26.10"
+
+    m.job("scheduled")
+    executed = [a for kind, a in calls if kind == "execute"]
+    upgrade = next(a for a in executed if "--assume-yes" in a)
+    assert "--no-remove" in upgrade and "--with-new-pkgs" in upgrade
+    assert "--force-confold" in " ".join(upgrade)
+    m.job("preview")
+    assert any("--simulate" in a for kind, a in calls if kind == "execute")
+
+    hold[0] = True
+    m.job("preflight")
+    pre = json.loads((m.STATE / "preflight.json").read_text())
+    assert not pre["ready"] and any("Held packages" in e for e in pre["errors"])
+    try:
+        m.job("release", "26.10")
+        raise AssertionError("blocked preflight accepted")
+    except RuntimeError:
+        pass
+    hold[0] = False
+    m.osinfo = lambda: {"id": "debian", "version": "13", "name": "Debian", "host": "test"}
+    m.job("preflight")
+    assert not json.loads((m.STATE / "preflight.json").read_text())["ready"]
+
+    lock = m.take_lock()
+    try:
+        try:
+            m.clear()
+            raise AssertionError("clear allowed during active lock")
+        except RuntimeError:
+            pass
+        try:
+            m.job("update")
+            raise AssertionError("overlapping job accepted")
+        except RuntimeError:
+            pass
+        assert any(json.loads(p.read_text())["status"] == "skipped" for p in m.LOGS.glob("*.json"))
+    finally:
+        os.close(lock)
+    outside = root / "outside"
+    outside.write_text("keep")
+    (m.LOGS / "20260101T010101Z-00000000.log").symlink_to(outside)
+    (m.LOGS / "unrelated.txt").write_text("keep")
+    assert m.clear()["removed"] > 0
+    assert outside.read_text() == "keep" and (m.LOGS / "unrelated.txt").exists()
+    assert (m.LOGS / "20260101T010101Z-00000000.log").is_symlink()
+    print("Mocked package, preflight, release gating, scheduling, overlap and log safety tests passed.")
