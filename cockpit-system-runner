@@ -28,7 +28,7 @@ LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 GITHUB_REPO = "rzv1dk/cockpit-system"
 HEADER = "# Managed by Cockpit System. Package updates only.\n"
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
@@ -118,6 +118,15 @@ def schedule(action, value=""):
         if os.path.exists(name):
             os.unlink(name)
 
+def timer_details(timer, service):
+    timer_props = systemctl("show", timer, "-p", "ActiveState,NextElapseUSecRealtime,LastTriggerUSec")
+    service_props = systemctl("show", service, "-p", "Result,ExecMainExitTimestamp")
+    values = dict(line.split("=", 1) for line in (timer_props + "\n" + service_props).splitlines() if "=" in line)
+    return {"state": values.get("ActiveState"), "next": values.get("NextElapseUSecRealtime"),
+            "last": values.get("LastTriggerUSec"),
+            "result": values.get("Result") if values.get("ExecMainExitTimestamp") else None}
+
+
 def status():
     ensure()
     entries = []
@@ -149,10 +158,33 @@ def status():
             preflight["fresh"] = 0 <= time.time() - preflight["timestamp"] <= 1800
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {"version": VERSION, "os": osinfo(), "cron": systemctl("is-active", "cron"),
-            "cronEnabled": systemctl("is-enabled", "cron"), "schedule": schedule_info(),
-            "legacyPatchTimer": systemctl("is-active", "daily-self-patch.timer"),
-            "aptDailyTimer": systemctl("is-active", "apt-daily-upgrade.timer"),
+    cron, schedule_data = systemctl("is-active", "cron"), schedule_info()
+    last = next((job for job in entries if job.get("action") == "scheduled"), {})
+    next_run = None
+    if cron == "active" and schedule_data["enabled"]:
+        now = datetime.datetime.now()
+        hour, minute = map(int, schedule_data["time"].split(":"))
+        candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= now:
+            candidate += datetime.timedelta(days=1)
+        next_run = candidate.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    legacy = timer_details("daily-self-patch.timer", "daily-self-patch.service")
+    apt = timer_details("apt-daily-upgrade.timer", "apt-daily-upgrade.service")
+    reboot = systemctl("show", "apt-daily-upgrade.service", "-p", "LoadState", "--value")
+    try:
+        config = capture(["apt-config", "shell", "REBOOT", "Unattended-Upgrade::Automatic-Reboot/b"], 5)[1]
+        apt_reboot = "Enabled by APT policy" if re.search(r"REBOOT='(?:true|1)'", config) else "Not enabled in APT policy"
+    except (OSError, subprocess.TimeoutExpired):
+        apt_reboot = "Unknown"
+    return {"version": VERSION, "os": osinfo(), "cron": cron,
+            "cronEnabled": systemctl("is-enabled", "cron"), "schedule": schedule_data,
+            "legacyPatchTimer": legacy["state"], "aptDailyTimer": apt["state"],
+            "updateSchedules": [
+                {"name": "System daily updates", "state": "active" if next_run else "inactive", "next": next_run,
+                 "last": last.get("started"), "result": last.get("status"), "reboot": "No automatic reboot"},
+                {"name": "Daily self-patch", **legacy, "reboot": "May reboot; controlled by its script"},
+                {"name": "APT unattended upgrades", **apt, "reboot": apt_reboot if reboot == "loaded" else "Unknown"},
+            ],
             "rebootRequired": Path("/run/reboot-required").exists(),
             "releaseTool": bool(shutil.which("do-release-upgrade")), "running": current,
             "preflight": preflight, "history": entries}
@@ -745,9 +777,80 @@ def generate_extract(detailed=False):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
+ARCHIVE_NAME = re.compile(r"system-(?:extract|configuration)-(\d{8}-\d{6})-[0-9a-f]{4,8}\.tar\.gz")
+
+
+def saved_extracts():
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    folder = home / EXTRACT_DIR
+    if not folder.exists():
+        return []
+    entries = []
+    for path in folder.iterdir():
+        if not ARCHIVE_NAME.fullmatch(path.name):
+            continue
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid():
+            entries.append({"name": path.name, "path": str(path), "size": info.st_size,
+                            "comparable": path.name.startswith("system-configuration-")})
+    return sorted(entries, key=lambda entry: ARCHIVE_NAME.fullmatch(entry["name"])[1], reverse=True)
+
+
+def read_configuration(name):
+    if not ARCHIVE_NAME.fullmatch(name):
+        raise ValueError("Invalid archive name.")
+    folder = Path(pwd.getpwuid(os.geteuid()).pw_dir) / EXTRACT_DIR
+    fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("Invalid archive file.")
+        with gzip.GzipFile(fileobj=stream) as compressed:
+            raw = compressed.read(EXTRACT_TOTAL_LIMIT + 1024 * 1024 + 1)
+    if len(raw) > EXTRACT_TOTAL_LIMIT + 1024 * 1024:
+        raise ValueError("Archive exceeds the comparison size limit.")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        member = archive.getmember("configuration.json")
+        if not member.isfile() or member.size > EXTRACT_LIMIT:
+            raise ValueError("Invalid configuration report.")
+        data = json.load(archive.extractfile(member))
+    if data.get("schema") != 1 or not isinstance(data.get("sections"), dict):
+        raise ValueError("Unsupported configuration report format.")
+    return data
+
+
+def compare_extracts(before, after):
+    left, right = read_configuration(before), read_configuration(after)
+    changes = {}
+    for section in sorted(left["sections"].keys() | right["sections"].keys()):
+        old = left["sections"].get(section)
+        new = right["sections"].get(section)
+        if old == new:
+            continue
+        if isinstance(old, list) and isinstance(new, list):
+            old_rows, new_rows = {json.dumps(row) for row in old}, {json.dumps(row) for row in new}
+            changes[section] = {"removed": [json.loads(row) for row in sorted(old_rows - new_rows)],
+                                "added": [json.loads(row) for row in sorted(new_rows - old_rows)]}
+        elif isinstance(old, dict) and isinstance(new, dict):
+            changes[section] = {key: {"before": old.get(key), "after": new.get(key)}
+                                for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)}
+        else:
+            changes[section] = {"before": old, "after": new}
+    for key in ("os", "kernel", "architecture"):
+        if left.get(key) != right.get(key):
+            changes[key] = {"before": left.get(key), "after": right.get(key)}
+    return changes
+
+
 def main(args):
     if args in (["extract"], ["configuration"]):
         print(json.dumps(generate_extract(detailed=args == ["configuration"])))
+        return
+    if args == ["list-extracts"]:
+        print(json.dumps(saved_extracts()))
+        return
+    if len(args) == 3 and args[0] == "compare-extracts":
+        print(json.dumps(compare_extracts(*args[1:])))
         return
     if os.geteuid() != 0:
         raise RuntimeError("Administrative access is required.")

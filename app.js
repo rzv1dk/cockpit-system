@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.4";
+const VERSION = "0.1.5";
 const VERSION_LABEL = `${VERSION}-local`;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -25,7 +25,7 @@ const badge = (label, kind = "") => h("span", { class: `badge ${kind}` }, label)
 const panel = (title, ...content) => h("div", { class: "panel" }, h("div", { class: "panel-title" }, title), h("div", { class: "panel-body" }, ...content));
 const banner = (kind, ...content) => h("div", { class: `banner ${kind}` }, h("div", { class: "txt" }, ...content));
 const state = {
-    page: "overview", admin: null, data: null, error: "", busy: false, scheduleTime: "02:30",
+    page: "overview", admin: null, data: null, error: "", busy: false,
     packages: null, packagesError: "", packagesBusy: false, packagesChecked: 0, packagesMarker: "",
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
@@ -66,7 +66,6 @@ async function refresh() {
     if (state.admin !== true) { render(); return }
     try {
         state.data = await SYS.status(); state.error = "";
-        if (state.data.schedule?.enabled) state.scheduleTime = state.data.schedule.time;
         const marker = (state.data.history || []).find(r => ["update", "upgrade", "scheduled", "preflight", "release"].includes(r.action));
         const signature = marker ? `${marker.id}:${marker.status}` : "";
         if (!state.data.running && state.data.version === VERSION) {
@@ -192,33 +191,29 @@ async function downloadExtract() {
     const result = state.extractResult;
     if (!result || state.extractDownloading) return;
     state.extractDownloading = true; state.extractError = ""; render();
-    let file;
     try {
-        file = cockpit.file(result.path, { binary: true });
-        const bytes = await file.read();
-        if (!bytes) throw new Error("The archive is no longer available.");
-        const url = URL.createObjectURL(new Blob([bytes], { type: "application/gzip" }));
-        const link = h("a", { href: url, download: result.name, style: "display:none" });
+        const url = await SYS.downloadUrl(result);
+        state.extractResult = { ...result, url };
+        const link = h("a", { href: url, download: result.name, hidden: true });
         document.body.append(link);
         link.click();
         link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
         toast("Archive saved on the server. Browser download requested.");
     } catch (e) {
         state.extractError = `Archive saved on the server. Browser download failed: ${e.message}`;
     } finally {
-        file?.close();
         state.extractDownloading = false; render();
     }
 }
 function scheduleEnable() {
-    const time = state.scheduleTime;
+    const time = h("input", { type: "time", value: state.data?.schedule?.time || "02:30" });
     const duplicate = state.data?.legacyPatchTimer === "active" || state.data?.aptDailyTimer === "active";
-    modal("Enable daily package updates", [
-        h("p", {}, `Run apt-get update and apt-get upgrade daily at ${time}, using the server's local time? This does not schedule release upgrades or automatically reboot.`),
+    modal("Configure daily package updates", [
+        h("label", {}, "Time (server local time) ", time),
+        h("p", {}, "Runs apt-get update and apt-get upgrade daily."),
         duplicate ? banner("warn", "Another automatic patch timer is active. Schedules may overlap; the existing daily-self-patch timer may reboot this container. The System plugin does not disable it.") : null,
         state.data?.cron !== "active" ? banner("warn", "Cron is not running, so this schedule will not run until cron is started separately.") : null,
-    ], "Enable schedule", async () => { await SYS.schedule("enable", time); toast("Daily schedule enabled."); await refresh() });
+    ], "Save schedule", async () => { await SYS.schedule("enable", time.value); toast("Daily schedule saved."); await refresh() });
 }
 function scheduleDisable() {
     modal("Disable System schedule", h("p", {}, "Disable only the System plugin schedule? Shared cron and other update timers are unchanged."),
@@ -248,14 +243,14 @@ function packageSummary(detail = false) {
         p && !p.complete ? banner("warn", "The package list may be incomplete. Use the full preview log before upgrading.") : null,
         p?.checkedAt ? h("p", { class: "sub" }, `Checked ${new Date(p.checkedAt).toLocaleString()}.`) : null,
         h("p", { class: "help" }, "Based on a read-only APT simulation and the currently cached package indexes. Refresh package lists to check newer repository metadata."),
-        button(state.packagesBusy ? "Checking…" : "Check cached package list", checkPackages,
-            { disabled: state.packagesBusy || !!state.data?.running || state.data?.version !== VERSION }),
         detail && p?.packages?.length ? h("table", { class: "grid" },
             h("thead", {}, h("tr", {}, h("th", {}, "Package"), h("th", {}, "Installed"), h("th", {}, "Candidate"), h("th", {}, "Action"))),
             h("tbody", {}, p.packages.slice(0, 500).map(pkg => h("tr", {},
                 h("td", { class: "mono" }, pkg.name), h("td", {}, pkg.installed || "—"),
                 h("td", {}, pkg.candidate), h("td", {}, pkg.action))))) : null,
-        detail && p?.packages?.length > 500 ? h("p", { class: "help" }, "Showing the first 500 packages; use the full APT preview for the remainder.") : null);
+         detail && p?.packages?.length > 500 ? h("p", { class: "help" }, "Showing the first 500 packages; use the full APT preview for the remainder.") : null,
+         button(state.packagesBusy ? "Checking…" : "Check cached package list", checkPackages,
+             { kind: "primary", disabled: state.packagesBusy || !!state.data?.running || state.data?.version !== VERSION }));
 }
 function releaseSummary() {
     const r = state.releaseAvailable;
@@ -268,21 +263,67 @@ function releaseSummary() {
         state.releaseChecked ? h("p", { class: "sub" }, `Checked ${new Date(state.releaseChecked).toLocaleString()}.`) : null,
         h("p", { class: "help" }, "Release availability is not an upgrade preflight. Ubuntu reports the next release offered by its current policy. Debian reports the official stable version for guidance only."),
         button(state.releaseBusy ? "Checking…" : "Check release availability", checkRelease,
-            { disabled: state.releaseBusy || !!state.data?.running || state.data?.version !== VERSION }));
+             { kind: "primary", disabled: state.releaseBusy || !!state.data?.running || state.data?.version !== VERSION }));
 }
 function extractPanel(d) {
     const disabled = state.extractBusy || state.extractDownloading || state.busy || d.version !== VERSION;
     return panel("System build extract",
         h("p", {}, "Create one archive with the system summary and detailed comparison files. It saves a copy in ~/system-extracts/ on the server and automatically starts a browser download."),
+        h("p", { class: "help" }, "Includes installed packages, resources, filesystems, network settings, services, timers and a folder listing. Use Saved extracts to compare archived configurations."),
         state.extractError ? banner("bad", state.extractError) : null,
+        state.extractResult ? h("p", { class: "sub mono" }, state.extractResult.path,
+            ` · ${formatBytes(state.extractResult.size)}`) : null,
         h("div", { class: "row" },
             button(state.extractDownloading ? "Preparing download…" : state.extractBusy ? "Generating…" : "Generate and download system extract",
                 generateExtract, { kind: "primary", disabled }),
+            button("Saved extracts", showSavedExtracts, { kind: "primary", disabled }),
             state.extractResult && !state.extractBusy && !state.extractDownloading
-                ? button("Download again", downloadExtract) : null),
-        state.extractResult ? h("p", { class: "sub mono" }, state.extractResult.path,
-            ` · ${formatBytes(state.extractResult.size)}`) : null,
-        h("p", { class: "help" }, "Includes OS and kernel details, CPU, memory, disks, mounts, network, services, timers, installed packages and APT sources, plus a depth-limited folder name listing. File contents, password hashes and stored credentials are not copied."));
+                ? state.extractResult.url
+                    ? h("a", { class: "btn primary", href: state.extractResult.url, download: state.extractResult.name }, "Download again")
+                    : button("Download again", downloadExtract, { kind: "primary" }) : null));
+}
+function showSavedExtracts() {
+    const content = h("div", {}, h("p", { role: "status" }, "Loading saved extracts…"));
+    modal("Saved system extracts", content);
+    SYS.listExtracts().then(files => {
+        const comparable = files.filter(file => file.comparable);
+        const picker = label => h("select", { "aria-label": label },
+            comparable.map(file => h("option", { value: file.name }, file.name)));
+        const before = picker("Earlier extract"), after = picker("Later extract");
+        if (comparable.length > 1) before.value = comparable[1].name;
+        const result = h("div", { "aria-live": "polite" });
+        const compare = button("Compare", async () => {
+            if (before.value === after.value) { result.textContent = "Choose two different extracts."; return }
+            compare.disabled = true;
+            result.textContent = "Comparing…";
+            try {
+                const changes = await SYS.compareExtracts(before.value, after.value);
+                const sections = Object.entries(changes);
+                result.replaceChildren(...(sections.length ? sections.map(([name, diff]) =>
+                    h("details", {}, h("summary", {}, name), h("pre", { class: "cmd" }, JSON.stringify(diff, null, 2))))
+                    : [h("p", {}, "No configuration differences found.")]));
+            } catch (e) { result.textContent = e.message }
+            finally { compare.disabled = false }
+        }, { kind: "primary" });
+        content.replaceChildren(
+            files.length ? h("ul", {}, files.map(file => h("li", {}, `${file.name} · ${formatBytes(file.size)} `,
+                button("Download", () => { if (!state.extractDownloading) { state.extractResult = file; downloadExtract() } }, { kind: "primary" }))))
+                : h("p", {}, "No saved extracts."),
+            comparable.length > 1 ? h("div", {},
+                h("label", {}, "Earlier ", before), h("label", {}, "Later ", after), compare, result)
+                : h("p", { class: "help" }, "Save two detailed extracts to compare them."));
+    }).catch(e => { content.textContent = e.message });
+}
+
+function updateScheduleSummary(d) {
+    const time = value => value && value !== "n/a" ? value : "—";
+    return panel("Update schedules",
+        h("table", { class: "grid" },
+            h("thead", {}, h("tr", {}, ["Schedule", "State", "Next run", "Last run", "Result", "Reboot policy"]
+                .map(label => h("th", {}, label)))),
+            h("tbody", {}, (d.updateSchedules || []).map(row => h("tr", {},
+                h("td", {}, row.name), h("td", {}, row.state || "Unknown"), h("td", {}, time(row.next)),
+                h("td", {}, time(row.last)), h("td", {}, time(row.result)), h("td", {}, row.reboot))))));
 }
 function overview(d) {
     return [title("Overview", "Patching and release upgrades for Debian and Ubuntu."), warnings(d),
@@ -326,9 +367,9 @@ function release(d) {
 }
 function schedulePage(d) {
     return [title("Automatic Updates", "Manage the System plugin schedule without changing other schedulers."), warnings(d),
+        updateScheduleSummary(d),
         panel("Daily schedule", d.schedule.error ? banner("bad", d.schedule.error) : null,
             h("p", {}, d.schedule.enabled ? `Enabled daily at ${d.schedule.time} (server time).` : "Disabled."),
-            h("label", {}, "Time (server local time) ", h("input", { type: "time", value: state.scheduleTime, oninput: e => { state.scheduleTime = e.target.value } })),
             h("div", { class: "row mt" },
                 button(d.schedule.enabled ? "Change schedule" : "Enable schedule", scheduleEnable, { disabled: d.version !== VERSION || !["debian", "ubuntu"].includes(d.os.id) || state.busy || !!d.schedule.error }),
                 d.schedule.enabled ? button("Disable schedule", scheduleDisable, { disabled: d.version !== VERSION || state.busy }) : null),

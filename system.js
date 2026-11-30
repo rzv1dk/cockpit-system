@@ -63,5 +63,22 @@ const SYS = (() => {
         return run(["systemd-run", "--quiet", "--no-block", "--collect", `--unit=${unit}`,
             `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
     };
-    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract, schedule, start };
+    const listExtracts = async () => JSON.parse(await run([RUNNER, "list-extracts"], false));
+    const compareExtracts = async (before, after) =>
+        JSON.parse(await run([RUNNER, "compare-extracts", before, after], false));
+    async function downloadUrl({ path, name }) {
+        if (!/^system-(?:extract|configuration)-\d{8}-\d{6}-[a-f0-9]{4,8}\.tar\.gz$/.test(name) ||
+            typeof path !== "string" || !path.startsWith("/") || !path.endsWith(`/system-extracts/${name}`))
+            throw new Error("Invalid archive path.");
+        await new Promise(resolve => cockpit.transport.wait(resolve));
+        const options = JSON.stringify({
+            payload: "fsread1", binary: "raw", path, host: cockpit.transport.host,
+            external: { "content-disposition": `attachment; filename="${name}"`, "content-type": "application/gzip" },
+            max_read_size: 64 * 1024 * 1024,
+        });
+        const query = btoa(String.fromCharCode(...new TextEncoder().encode(options)));
+        return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
+    }
+    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract,
+        listExtracts, compareExtracts, downloadUrl, schedule, start };
 })();
