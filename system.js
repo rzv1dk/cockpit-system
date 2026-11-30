@@ -64,6 +64,10 @@ const SYS = (() => {
             `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
     };
     const listExtracts = async () => JSON.parse(await run([RUNNER, "list-extracts"], false));
+    const webRedirect = async action => {
+        if (!["status", "enable", "disable"].includes(action)) throw new Error("Invalid redirect action.");
+        return JSON.parse(await run([RUNNER, "web-redirect", action]));
+    };
     async function downloadUrl({ path, name }) {
         if (!/^system-(?:extract|configuration)-(?:[A-Za-z0-9.-]{1,64}_(?:[a-f0-9]{32}|unknown-id)_)?\d{8}-\d{6}-[a-f0-9]{4,8}\.tar\.gz$/.test(name) ||
             typeof path !== "string" || !path.startsWith("/") || !path.endsWith(`/system-extracts/${name}`))
@@ -78,5 +82,5 @@ const SYS = (() => {
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
     return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract,
-        listExtracts, downloadUrl, schedule, start };
+        listExtracts, downloadUrl, schedule, start, webRedirect };
 })();

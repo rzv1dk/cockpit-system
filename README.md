@@ -16,6 +16,8 @@ System is a local Cockpit plugin for Debian and Ubuntu package patching. It is i
 
 ## Safety and limitations
 
+**Settings → Cockpit web access** can redirect TCP 80 and 443 on local addresses to Cockpit's standard port 9090. Cockpit handles HTTP-to-HTTPS and presents its existing certificate. The option starts disabled, requires nftables, and refuses to enable if a service is already listening on either port. Its systemd service owns a separate firewall table; a firewall reload that flushes all tables can remove the redirect. In that case, use **Restore redirect** from port 9090.
+
 Routine upgrades use `apt-get upgrade --with-new-pkgs --no-remove`, noninteractive package prompts and configuration-file preservation options. They do not intentionally request a reboot; package scripts may still restart services. Held-back packages can remain, and a package may request a reboot.
 
 Ubuntu release preflight refreshes package indexes, checks `dpkg --audit`, simulates routine upgrades, checks held packages and root free space, and asks the official release upgrader for the next release. The result expires after 30 minutes and is checked again immediately before upgrade. A 5 GiB free-space threshold is only a minimum, not a guarantee. It does not verify backups, predict release-upgrade package removals, validate third-party repositories, or guarantee success.

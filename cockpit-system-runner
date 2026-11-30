@@ -28,7 +28,32 @@ LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.7"
+VERSION = "0.1.8"
+WEB_UNIT = "cockpit-system-web-redirect.service"
+WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
+WEB_TABLE = "cockpit_system_web"
+WEB_MARKER = "Managed by Cockpit System"
+WEB_SERVICE = f"""[Unit]
+Description=Cockpit System standard web ports
+After=nftables.service cockpit.socket
+PartOf=nftables.service
+Wants=cockpit.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={RUNNER} web-redirect start
+ExecStop={RUNNER} web-redirect stop
+
+[Install]
+WantedBy=multi-user.target
+"""
+WEB_RULES = f"""create table inet {WEB_TABLE} {{ comment "{WEB_MARKER}"; }}
+add chain inet {WEB_TABLE} prerouting {{ type nat hook prerouting priority -110; policy accept; }}
+add chain inet {WEB_TABLE} output {{ type nat hook output priority -110; policy accept; }}
+add rule inet {WEB_TABLE} prerouting fib daddr type local tcp dport {{ 80, 443 }} redirect to :9090
+add rule inet {WEB_TABLE} output fib daddr type local tcp dport {{ 80, 443 }} redirect to :9090
+"""
 GITHUB_REPO = "rzv1dk/cockpit-system"
 HEADER = "# Managed by Cockpit System. Package updates only.\n"
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
@@ -125,6 +150,90 @@ def timer_details(timer, service):
     return {"state": values.get("ActiveState"), "next": values.get("NextElapseUSecRealtime"),
             "last": values.get("LastTriggerUSec"),
             "result": values.get("Result") if values.get("ExecMainExitTimestamp") else None}
+
+
+def web_command(argv, text=None):
+    result = subprocess.run(argv, input=text, capture_output=True, text=True, env=ENV, timeout=20)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"{argv[0]} failed")
+    return result.stdout
+
+
+def web_table_status():
+    data = json.loads(web_command(["nft", "-j", "list", "tables"]))
+    for item in data["nftables"]:
+        table = item.get("table", {})
+        if table.get("family") == "inet" and table.get("name") == WEB_TABLE:
+            return "active" if table.get("comment") == WEB_MARKER else "foreign"
+    return "missing"
+
+
+def web_status():
+    if WEB_PATH.is_symlink() or (WEB_PATH.exists() and WEB_PATH.read_text() != WEB_SERVICE):
+        return {"enabled": False, "error": f"{WEB_UNIT} already exists and is not managed by System."}
+    enabled = systemctl("is-enabled", WEB_UNIT) == "enabled" if WEB_PATH.exists() else False
+    try:
+        table = web_table_status()
+        if table == "foreign":
+            raise RuntimeError(f"Firewall table {WEB_TABLE} already exists and is not managed by System.")
+        return {"enabled": enabled, "active": table == "active", "configured": WEB_PATH.exists()}
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        return {"enabled": enabled, "configured": WEB_PATH.exists(), "error": str(error)}
+
+
+def web_redirect(action):
+    if action == "status":
+        return web_status()
+    if WEB_PATH.is_symlink() or (WEB_PATH.exists() and WEB_PATH.read_text() != WEB_SERVICE):
+        raise RuntimeError("Refusing to change an unmanaged service.")
+    if action in ("start", "stop"):
+        if not WEB_PATH.exists():
+            raise RuntimeError("The redirect service is not configured.")
+        table = web_table_status()
+        if table == "foreign":
+            raise RuntimeError("Refusing to change an unmanaged firewall table.")
+        if action == "stop":
+            if table == "active":
+                web_command(["nft", "delete", "table", "inet", WEB_TABLE])
+        elif table == "missing":
+            for port in (80, 443):
+                if web_command(["ss", "-Hlt", f"sport = :{port}"]).strip():
+                    raise RuntimeError(f"TCP port {port} is already in use.")
+            if systemctl("is-active", "cockpit.socket") != "active":
+                raise RuntimeError("Cockpit's socket is not active.")
+            web_command(["nft", "-f", "-"], WEB_RULES)
+        return None
+    lock = take_lock()
+    try:
+        # Recheck ownership under the operation lock.
+        status = web_status()
+        if action == "disable":
+            if status.get("configured"):
+                web_command(["systemctl", "disable", "--now", WEB_UNIT])
+                WEB_PATH.unlink()
+                web_command(["systemctl", "daemon-reload"])
+            return web_status()
+        if status.get("error"):
+            raise RuntimeError(status["error"])
+        if not status["active"]:
+            web_command(["nft", "-c", "-f", "-"], WEB_RULES)
+        new = not WEB_PATH.exists()
+        if new:
+            with WEB_PATH.open("x") as unit:
+                unit.write(WEB_SERVICE)
+        try:
+            web_command(["systemctl", "daemon-reload"])
+            web_command(["systemctl", "enable", WEB_UNIT])
+            web_command(["systemctl", "restart", WEB_UNIT])
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            if new:
+                web_command(["systemctl", "disable", "--now", WEB_UNIT])
+                WEB_PATH.unlink()
+                web_command(["systemctl", "daemon-reload"])
+            raise
+        return web_status()
+    finally:
+        os.close(lock)
 
 
 def status():
@@ -824,6 +933,8 @@ def main(args):
         raise RuntimeError("Administrative access is required.")
     if args == ["status"]:
         print(json.dumps(status()))
+    elif len(args) == 2 and args[0] == "web-redirect" and args[1] in ("status", "enable", "disable", "start", "stop"):
+        print(json.dumps(web_redirect(args[1])))
     elif args == ["updates"]:
         print(json.dumps(updates_info()))
     elif args == ["release-availability"]:

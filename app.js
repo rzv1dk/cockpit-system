@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.7";
+const VERSION = "0.1.8";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -30,6 +30,7 @@ const state = {
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
+    webRedirect: null, webRedirectError: "", webRedirectBusy: false,
 };
 function formatBytes(n) {
     if (!Number.isFinite(n) || n < 0) return "unknown size";
@@ -66,6 +67,7 @@ async function refresh() {
     if (state.admin !== true) { render(); return }
     try {
         state.data = await SYS.status(); state.error = "";
+        if (state.page === "settings" && state.data.version === VERSION) loadWebRedirect();
         const marker = (state.data.history || []).find(r => ["update", "upgrade", "scheduled", "preflight", "release"].includes(r.action));
         const signature = marker ? `${marker.id}:${marker.status}` : "";
         if (!state.data.running && state.data.version === VERSION) {
@@ -373,6 +375,47 @@ function logsPage(d) {
                         r.error ? h("div", { class: "sub" }, r.error) : null),
                     h("td", {}, r.status === "skipped" ? null : button("View", () => showLog(r))))))) : h("div", { class: "empty" }, "No operation logs yet."))];
 }
+async function loadWebRedirect(action = "status") {
+    if (state.webRedirectBusy) {
+        if (action !== "status") throw new Error("The redirect status is being refreshed. Try again.");
+        return;
+    }
+    state.webRedirectBusy = true; render();
+    try {
+        state.webRedirect = await SYS.webRedirect(action);
+        state.webRedirectError = "";
+    } catch (e) {
+        if (action !== "status") throw e;
+        state.webRedirectError = e.message;
+    } finally {
+        state.webRedirectBusy = false; render();
+    }
+}
+
+function confirmWebRedirect(action) {
+    const enable = action === "enable";
+    modal(enable ? "Enable standard web ports" : "Disable standard web ports",
+        h("p", {}, enable
+            ? "Route traffic addressed to this server on ports 80 and 443 to Cockpit. This applies to all local interfaces. Port 9090 will still work."
+            : "Remove the redirect on ports 80 and 443. Reconnect using port 9090 if you are on a redirected connection."),
+        enable ? "Enable redirect" : "Disable redirect", () => loadWebRedirect(action));
+}
+
+function webRedirectPanel(d) {
+    const redirect = state.webRedirect;
+    const error = state.webRedirectError || redirect?.error;
+    const disabled = state.webRedirectBusy || state.busy || d.version !== VERSION;
+    return panel("Cockpit web access",
+        h("p", {}, "Use Cockpit without adding :9090 to the URL. Traffic on TCP 80 and 443 is redirected to Cockpit; Cockpit handles HTTP-to-HTTPS and keeps using its existing certificate."),
+        h("p", {}, redirect ? (redirect.active ? "Redirect active." : redirect.enabled ? "Enabled at boot; redirect is not active." : "Redirect disabled.")
+            : d.version === VERSION ? "Checking redirect status…" : "The matching System helper is required."),
+        error ? banner("bad", error) : null,
+        h("div", { class: "row" },
+            redirect && !redirect.active && !error ? button(redirect.enabled ? "Restore redirect" : "Enable redirect",
+                () => confirmWebRedirect("enable"), { kind: "primary", disabled }) : null,
+            redirect?.configured ? button("Disable redirect", () => confirmWebRedirect("disable"), { disabled }) : null));
+}
+
 function settingsPage(d) {
     const cmp = state.github ? SYS.compareVersions(VERSION, state.github.tag) : null;
     const message = state.githubBusy ? "Checking GitHub…"
@@ -382,7 +425,7 @@ function settingsPage(d) {
         : cmp < 0 ? `Update available: ${state.github.tag}.`
         : cmp === 0 ? `Installed version matches GitHub release ${state.github.tag}.`
         : `Installed version is newer than GitHub release ${state.github.tag}.`;
-    return [title("Settings", "Version information and GitHub updates."), warnings(d),
+    return [title("Settings", "Cockpit web access, version information and GitHub updates."), warnings(d), webRedirectPanel(d),
         panel("System web interface and helper",
             h("p", {}, `Interface version: ${VERSION_LABEL} · Helper version: ${d.version || "unknown"}`),
             h("p", {}, message),
@@ -409,7 +452,12 @@ function render() {
                 h("a", { class: state.page === id ? "active" : "", href: `#/${id}`, onclick: e => { e.preventDefault(); cockpit.location.go([id]) } }, text))),
             h("main", { class: "content" }, body)));
 }
-function route() { const p = cockpit.location.path[0]; state.page = pages[p] ? p : "overview"; render() }
+function route() {
+    const p = cockpit.location.path[0];
+    state.page = pages[p] ? p : "overview";
+    render();
+    if (state.page === "settings" && state.admin === true && state.data?.version === VERSION) loadWebRedirect();
+}
 function watchSuperuser() {
     try {
         const proxy = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");
