@@ -117,6 +117,9 @@ table.grid tbody tr:hover { background: var(--accent-soft); }
 table.grid tbody tr.sel { background: var(--accent-row); }
 table.grid td.chk, table.grid th.chk { width: 34px; padding-right: 0; }
 table.grid td.act { white-space: nowrap; text-align: right; width: 1%; }
+table.grid .extract-action { text-align: right; }
+table.grid .extract-filename { overflow-wrap: anywhere; }
+table.grid .extract-size { white-space: nowrap; }
 table.grid .name { font-weight: 600; }
 table.grid .sub { color: var(--muted); font-size: 12px; }
 table.grid .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }

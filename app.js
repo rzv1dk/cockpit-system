@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.5";
+const VERSION = "0.1.7";
 const VERSION_LABEL = `${VERSION}-local`;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -268,8 +268,8 @@ function releaseSummary() {
 function extractPanel(d) {
     const disabled = state.extractBusy || state.extractDownloading || state.busy || d.version !== VERSION;
     return panel("System build extract",
-        h("p", {}, "Create one archive with the system summary and detailed comparison files. It saves a copy in ~/system-extracts/ on the server and automatically starts a browser download."),
-        h("p", { class: "help" }, "Includes installed packages, resources, filesystems, network settings, services, timers and a folder listing. Use Saved extracts to compare archived configurations."),
+        h("p", {}, "Create one archive with the system summary and detailed configuration. It saves a copy in ~/system-extracts/ on the server and automatically starts a browser download."),
+        h("p", { class: "help" }, "Includes installed packages, resources, filesystems, network settings, services, timers and a folder listing. Use Saved extracts to download earlier archives."),
         state.extractError ? banner("bad", state.extractError) : null,
         state.extractResult ? h("p", { class: "sub mono" }, state.extractResult.path,
             ` · ${formatBytes(state.extractResult.size)}`) : null,
@@ -285,33 +285,20 @@ function extractPanel(d) {
 function showSavedExtracts() {
     const content = h("div", {}, h("p", { role: "status" }, "Loading saved extracts…"));
     modal("Saved system extracts", content);
-    SYS.listExtracts().then(files => {
-        const comparable = files.filter(file => file.comparable);
-        const picker = label => h("select", { "aria-label": label },
-            comparable.map(file => h("option", { value: file.name }, file.name)));
-        const before = picker("Earlier extract"), after = picker("Later extract");
-        if (comparable.length > 1) before.value = comparable[1].name;
-        const result = h("div", { "aria-live": "polite" });
-        const compare = button("Compare", async () => {
-            if (before.value === after.value) { result.textContent = "Choose two different extracts."; return }
-            compare.disabled = true;
-            result.textContent = "Comparing…";
-            try {
-                const changes = await SYS.compareExtracts(before.value, after.value);
-                const sections = Object.entries(changes);
-                result.replaceChildren(...(sections.length ? sections.map(([name, diff]) =>
-                    h("details", {}, h("summary", {}, name), h("pre", { class: "cmd" }, JSON.stringify(diff, null, 2))))
-                    : [h("p", {}, "No configuration differences found.")]));
-            } catch (e) { result.textContent = e.message }
-            finally { compare.disabled = false }
-        }, { kind: "primary" });
-        content.replaceChildren(
-            files.length ? h("ul", {}, files.map(file => h("li", {}, `${file.name} · ${formatBytes(file.size)} `,
-                button("Download", () => { if (!state.extractDownloading) { state.extractResult = file; downloadExtract() } }, { kind: "primary" }))))
-                : h("p", {}, "No saved extracts."),
-            comparable.length > 1 ? h("div", {},
-                h("label", {}, "Earlier ", before), h("label", {}, "Later ", after), compare, result)
-                : h("p", { class: "help" }, "Save two detailed extracts to compare them."));
+    SYS.listExtracts().then(async files => {
+        if (!files.length) {
+            content.replaceChildren(h("p", {}, "No saved extracts."));
+            return;
+        }
+        const rows = await Promise.all(files.map(async file => h("tr", {},
+            h("td", { class: "mono extract-filename" }, file.name),
+            h("td", { class: "extract-size" }, formatBytes(file.size)),
+            h("td", { class: "act" }, h("a", { class: "btn primary", href: await SYS.downloadUrl(file),
+                download: file.name, "aria-label": `Download ${file.name}` }, "Download")))));
+        content.replaceChildren(h("table", { class: "grid" },
+            h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Archive"), h("th", { scope: "col" }, "Size"),
+                h("th", { scope: "col", class: "extract-action" }, "Download"))),
+            h("tbody", {}, rows)));
     }).catch(e => { content.textContent = e.message });
 }
 

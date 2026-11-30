@@ -185,6 +185,7 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
         pw_gid = fake_home.stat().st_gid
     m.pwd.getpwuid = lambda uid: FakePassword()
     m.osinfo = lambda: {"id": "ubuntu", "version": "26.10", "name": "Ubuntu", "host": "test"}
+    m.machine_id = lambda: "0123456789abcdef" * 2
     m.tree_lines = lambda base, depth, skip_top=(): "d etc\nf os-release\n"
     m.plugin_list = lambda home: "cockpit-system\t0.1.2\n"
     m.apt_sources_text = lambda: "sources.list\thttps://example.test\n"
@@ -204,5 +205,13 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
         assert manifest["user"] == "tester" and manifest["generator"] == "cockpit-system " + m.VERSION
         assert b"https://example.test" in tf.extractfile("apt-sources.txt").read()
         assert b"d etc" in tf.extractfile("folder-structure.txt").read()
-        assert json.load(tf.extractfile("configuration.json"))["schema"] == 1
+        inventory = json.load(tf.extractfile("configuration.json"))
+        assert inventory["schema"] == 1
+        assert manifest["systemName"] == inventory["systemName"] == "test"
+        assert manifest["machineId"] == inventory["machineId"] == m.machine_id()
+        assert manifest["createdAt"] == inventory["createdAt"] == result["createdAt"]
+        assert result["name"].startswith(f"system-configuration-test_{m.machine_id()}_")
+    legacy = archive.parent / "system-extract-20200101-000000-ab12.tar.gz"
+    legacy.touch()
+    assert [entry["name"] for entry in m.saved_extracts()] == [archive.name, legacy.name]
     print("Mocked package, preflight, release gating, scheduling, overlap, log safety and system extract tests passed.")

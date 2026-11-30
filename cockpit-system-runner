@@ -28,7 +28,7 @@ LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.5"
+VERSION = "0.1.7"
 GITHUB_REPO = "rzv1dk/cockpit-system"
 HEADER = "# Managed by Cockpit System. Package updates only.\n"
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
@@ -676,6 +676,17 @@ def comparison_inventory(home):
             pass
     return inventory
 
+def machine_id():
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            value = Path(path).read_text(encoding="ascii").strip().lower()
+        except (OSError, UnicodeError):
+            continue
+        if re.fullmatch(r"[0-9a-f]{32}", value) and value != "0" * 32:
+            return value
+    return None
+
+
 def generate_extract(detailed=False):
     entry = pwd.getpwuid(os.geteuid())
     username, home = entry.pw_name, Path(entry.pw_dir)
@@ -683,7 +694,12 @@ def generate_extract(detailed=False):
     try:
         now = datetime.datetime.now().astimezone()
         prefix = "system-configuration" if detailed else "system-extract"
-        name = f"{prefix}-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.tar.gz"
+        host = osinfo()
+        identity = {"systemName": host["host"], "machineId": machine_id(),
+                    "createdAt": now.isoformat(timespec="seconds")}
+        hostname = re.sub(r"[^A-Za-z0-9.-]+", "-", host["host"])[:64].strip(".-") or "unknown-host"
+        name = (f"{prefix}-{hostname}_{identity['machineId'] or 'unknown-id'}_"
+                f"{now:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}.tar.gz")
         sections = [
             ("os-release.txt", "Operating system identification", file_block("/etc/os-release")),
             ("uname.txt", "Kernel and architecture", command_block("uname", ["uname", "-a"])),
@@ -718,7 +734,7 @@ def generate_extract(detailed=False):
         if detailed:
             sections.extend([
                 ("configuration.json", "Structured comparison inventory",
-                 json.dumps(comparison_inventory(home), indent=2, sort_keys=True) + "\n"),
+                  json.dumps({**comparison_inventory(home), **identity}, indent=2, sort_keys=True) + "\n"),
                 ("COMPARE.txt", "Comparison and replication guide",
                  "Compare configuration.json from both archives with diff -u.\n"
                  "Use packages and aptManual for package selection; unitFiles for service enablement;\n"
@@ -729,10 +745,10 @@ def generate_extract(detailed=False):
         contents = {filename: {"description": description, "text": text} for filename, description, text in sections}
         digest = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
         manifest = {
-            "createdAt": now.isoformat(timespec="seconds"),
+            **identity,
             "generator": "cockpit-system " + VERSION,
             "user": username,
-            "host": osinfo(),
+            "host": host,
             "kernel": os.uname().release,
             "archiveName": name,
             "files": {filename: {"description": item["description"], "sha256": digest(item["text"])}
@@ -777,7 +793,9 @@ def generate_extract(detailed=False):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-ARCHIVE_NAME = re.compile(r"system-(?:extract|configuration)-(\d{8}-\d{6})-[0-9a-f]{4,8}\.tar\.gz")
+ARCHIVE_NAME = re.compile(
+    r"system-(?:extract|configuration)-(?:[A-Za-z0-9.-]{1,64}_(?:[a-f0-9]{32}|unknown-id)_)?"
+    r"(\d{8}-\d{6})-[0-9a-f]{4,8}\.tar\.gz")
 
 
 def saved_extracts():
@@ -791,55 +809,8 @@ def saved_extracts():
             continue
         info = path.lstat()
         if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid():
-            entries.append({"name": path.name, "path": str(path), "size": info.st_size,
-                            "comparable": path.name.startswith("system-configuration-")})
+            entries.append({"name": path.name, "path": str(path), "size": info.st_size})
     return sorted(entries, key=lambda entry: ARCHIVE_NAME.fullmatch(entry["name"])[1], reverse=True)
-
-
-def read_configuration(name):
-    if not ARCHIVE_NAME.fullmatch(name):
-        raise ValueError("Invalid archive name.")
-    folder = Path(pwd.getpwuid(os.geteuid()).pw_dir) / EXTRACT_DIR
-    fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-            raise ValueError("Invalid archive file.")
-        with gzip.GzipFile(fileobj=stream) as compressed:
-            raw = compressed.read(EXTRACT_TOTAL_LIMIT + 1024 * 1024 + 1)
-    if len(raw) > EXTRACT_TOTAL_LIMIT + 1024 * 1024:
-        raise ValueError("Archive exceeds the comparison size limit.")
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
-        member = archive.getmember("configuration.json")
-        if not member.isfile() or member.size > EXTRACT_LIMIT:
-            raise ValueError("Invalid configuration report.")
-        data = json.load(archive.extractfile(member))
-    if data.get("schema") != 1 or not isinstance(data.get("sections"), dict):
-        raise ValueError("Unsupported configuration report format.")
-    return data
-
-
-def compare_extracts(before, after):
-    left, right = read_configuration(before), read_configuration(after)
-    changes = {}
-    for section in sorted(left["sections"].keys() | right["sections"].keys()):
-        old = left["sections"].get(section)
-        new = right["sections"].get(section)
-        if old == new:
-            continue
-        if isinstance(old, list) and isinstance(new, list):
-            old_rows, new_rows = {json.dumps(row) for row in old}, {json.dumps(row) for row in new}
-            changes[section] = {"removed": [json.loads(row) for row in sorted(old_rows - new_rows)],
-                                "added": [json.loads(row) for row in sorted(new_rows - old_rows)]}
-        elif isinstance(old, dict) and isinstance(new, dict):
-            changes[section] = {key: {"before": old.get(key), "after": new.get(key)}
-                                for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)}
-        else:
-            changes[section] = {"before": old, "after": new}
-    for key in ("os", "kernel", "architecture"):
-        if left.get(key) != right.get(key):
-            changes[key] = {"before": left.get(key), "after": right.get(key)}
-    return changes
 
 
 def main(args):
@@ -848,9 +819,6 @@ def main(args):
         return
     if args == ["list-extracts"]:
         print(json.dumps(saved_extracts()))
-        return
-    if len(args) == 3 and args[0] == "compare-extracts":
-        print(json.dumps(compare_extracts(*args[1:])))
         return
     if os.geteuid() != 0:
         raise RuntimeError("Administrative access is required.")
