@@ -2,12 +2,15 @@
 """Privileged Cockpit System runner. All managed files are confined to its own paths."""
 import datetime
 import fcntl
+import grp
 import gzip
 import hashlib
 import io
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -25,7 +28,7 @@ LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.1"
+VERSION = "0.1.3"
 GITHUB_REPO = "rzv1dk/cockpit-system"
 HEADER = "# Managed by Cockpit System. Package updates only.\n"
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
@@ -33,6 +36,11 @@ TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 TARGET = re.compile(r"^\d{2}\.\d{2}$")
 CRON_RE = re.compile(re.escape(HEADER) + r"SHELL=/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n"
                      + r"(\d{1,2}) (\d{1,2}) \* \* \* root " + re.escape(RUNNER) + r" scheduled\n")
+EXTRACT_DIR = "system-extracts"
+EXTRACT_LIMIT = 8 * 1024 * 1024
+EXTRACT_TOTAL_LIMIT = 48 * 1024 * 1024
+TREE_LIMIT = 50000
+SKIP_ROOT_DIRS = {"proc", "sys", "dev", "run", "mnt", "media", "local-zfs1", "local-zfs2"}
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l", "UCF_FORCE_CONFFOLD": "1"}
 APT = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3",
@@ -464,7 +472,283 @@ def clear():
         os.close(lock)
     return {"removed": count}
 
+def redact(text):
+    text = re.sub(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@", r"\1***:***@", text)
+    return re.sub(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key)\s*=\s*[^\s'\"]+", r"\1=REDACTED", text)
+
+def command_block(_name, argv, timeout=60):
+    shown = "$ " + " ".join(shlex.quote(str(x)) for x in argv)
+    try:
+        rc, output = capture(argv, timeout, EXTRACT_LIMIT)
+        text = shown + f"\n[exit {rc}]\n" + redact(output)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        text = shown + f"\n[unavailable: {e}]\n"
+    return text if text.endswith("\n") else text + "\n"
+
+def file_block(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        text = f"(unavailable: {e})"
+    return f"# {path}\n" + redact(text).rstrip() + "\n"
+
+def apt_sources_text():
+    paths = [Path("/etc/apt/sources.list")]
+    source_dir = Path("/etc/apt/sources.list.d")
+    if source_dir.is_dir():
+        paths.extend(sorted(source_dir.glob("*.list")) + sorted(source_dir.glob("*.sources")))
+    blocks = []
+    for path in paths:
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in raw.splitlines():
+            match = re.match(r"^(?:deb(?:-src)?\s+(?:\[[^\]]*\]\s+)?|URIs:\s*)(.*)$", line.strip())
+            if not match:
+                continue
+            for word in match[1].split():
+                try:
+                    uri = urllib.parse.urlsplit(word)
+                    if uri.scheme in ("http", "https") and uri.hostname:
+                        blocks.append(f"{path.name}\t{uri.scheme}://{uri.hostname}\n")
+                except ValueError:
+                    continue
+    return "".join(sorted(set(blocks))) or "(no readable HTTP(S) APT origins)\n"
+
+def tree_lines(base, max_depth, skip_top=()):
+    base = Path(base)
+    lines = [f"# {base} (max depth {max_depth}; names only)"]
+    if base.is_symlink() or not base.is_dir():
+        return "\n".join(lines + ["(unavailable)"]) + "\n"
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=False):
+        current = Path(dirpath)
+        try:
+            rel = current.relative_to(base)
+        except ValueError:
+            continue
+        depth = 0 if rel == Path(".") else len(rel.parts)
+        if depth == 0 and skip_top:
+            dirnames[:] = sorted(d for d in dirnames if d not in skip_top)
+        if depth >= max_depth:
+            dirnames[:] = []
+        dirnames.sort()
+        filenames.sort()
+        for directory in dirnames:
+            lines.append("d " + str(rel / directory))
+            count += 1
+        for filename in filenames:
+            lines.append("f " + str(rel / filename))
+            count += 1
+        if count >= TREE_LIMIT:
+            lines.append(f"(truncated after {TREE_LIMIT} entries)")
+            break
+    return "\n".join(lines) + "\n"
+
+def folder_structure(home):
+    return "\n".join([
+        tree_lines("/", 2, SKIP_ROOT_DIRS),
+        tree_lines("/etc", 3),
+        tree_lines("/usr/local", 3),
+        tree_lines("/var/log", 2),
+        tree_lines(home, 3),
+    ])
+
+def plugin_list(home):
+    lines = []
+    for base in (Path("/usr/share/cockpit"), Path(home) / ".local/share/cockpit"):
+        if not base.is_dir():
+            continue
+        for plugin in sorted(base.iterdir()):
+            manifest = plugin / "manifest.json"
+            if plugin.is_symlink() or not plugin.is_dir() or manifest.is_symlink() or not manifest.is_file():
+                continue
+            try:
+                data = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                continue
+            lines.append(f"{base}\t{plugin.name}\t{data.get('version', '')}")
+    return "\n".join(lines) + "\n" if lines else "(no Cockpit plugin manifests found)\n"
+
+def comparison_inventory(home):
+    """Stable records keyed by identifier; unavailable sections carry an explicit error."""
+    inventory = {"schema": 1, "os": osinfo(), "kernel": os.uname().release,
+                 "architecture": os.uname().machine, "sections": {}}
+    commands = {
+        "packages": (["dpkg-query", "-W", "-f=${binary:Package}\t${db:Status-Status}\t${Version}\t${Architecture}\n"], 4),
+        "aptManual": (["apt-mark", "showmanual"], 1),
+        "aptHeld": (["apt-mark", "showhold"], 1),
+        "unitFiles": (["systemctl", "list-unit-files", "--no-legend", "--no-pager", "--plain"], 3),
+        "mounts": (["findmnt", "--list", "--noheadings", "--raw", "-o", "TARGET,FSTYPE"], 2),
+        "configuredMounts": (["findmnt", "--fstab", "--list", "--noheadings", "--raw", "-o", "TARGET,FSTYPE"], 2),
+        "routesIPv4": (["ip", "-4", "route", "show", "table", "all"], 0),
+        "routesIPv6": (["ip", "-6", "route", "show", "table", "all"], 0),
+        "locale": (["localectl", "status"], 0),
+        "timeZone": (["timedatectl", "show", "-p", "Timezone", "--value"], 1),
+        "systemTuning": (["sysctl", "net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding",
+                          "vm.swappiness", "vm.overcommit_memory", "fs.inotify.max_user_watches",
+                          "fs.file-max", "kernel.pid_max"], 0),
+        "storage": (["lsblk", "--list", "--noheadings", "--raw", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT"], 0),
+    }
+    for key, (argv, columns) in commands.items():
+        try:
+            rc, text = capture(argv, 20, EXTRACT_LIMIT + 1)
+            if rc or len(text) > EXTRACT_LIMIT:
+                raise RuntimeError("Command failed or exceeded the output limit.")
+            rows = [line.split(None, columns)[:columns] if columns else line.split()
+                    for line in text.splitlines() if line.strip()]
+            if key == "packages":
+                rows = [row for row in rows if len(row) == 4 and row[1] == "installed"]
+            inventory["sections"][key] = sorted(rows)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError):
+            inventory["sections"][key] = {"unavailable": argv[0]}
+    inventory["sections"]["aptOrigins"] = apt_sources_text().splitlines()
+    inventory["sections"]["cockpitPlugins"] = plugin_list(home).splitlines()
+    inventory["sections"]["accounts"] = {
+        u.pw_name: {"uid": u.pw_uid, "gid": u.pw_gid, "home": u.pw_dir, "shell": u.pw_shell}
+        for u in pwd.getpwall()
+    }
+    inventory["sections"]["groups"] = {
+        g.gr_name: {"gid": g.gr_gid, "members": sorted(g.gr_mem)} for g in grp.getgrall()
+    }
+    try:
+        rc, output = capture(["findmnt", "--json", "--list", "-o", "TARGET,SOURCE,FSTYPE"], 15, EXTRACT_LIMIT)
+        if rc:
+            raise ValueError("findmnt failed")
+        inventory["sections"]["mountSources"] = sorted(
+            (mount["target"], mount["source"]) for mount in json.loads(output)["filesystems"]
+            if mount["fstype"] == "zfs" or (mount["source"] or "").startswith("/dev/")
+        )
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        inventory["sections"]["mountSources"] = {"unavailable": "findmnt"}
+    try:
+        rc, output = capture(["ip", "-j", "address"], 10, EXTRACT_LIMIT)
+        if rc:
+            raise ValueError("ip failed")
+        inventory["sections"]["network"] = {
+            i["ifname"]: {
+                "mtu": i.get("mtu"), "mac": i.get("address"),
+                "addresses": sorted(f'{a["local"]}/{a["prefixlen"]}' for a in i.get("addr_info", [])),
+            } for i in json.loads(output)
+        }
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        inventory["sections"]["network"] = {"unavailable": "ip"}
+    inventory["sections"]["containerLimits"] = {}
+    for key in ("cpu.max", "cpuset.cpus.effective", "memory.max", "memory.swap.max", "pids.max"):
+        try:
+            inventory["sections"]["containerLimits"][key] = (Path("/sys/fs/cgroup") / key).read_text().strip()
+        except OSError:
+            pass
+    return inventory
+
+def generate_extract(detailed=False):
+    entry = pwd.getpwuid(os.geteuid())
+    username, home = entry.pw_name, Path(entry.pw_dir)
+    temporary = None
+    try:
+        now = datetime.datetime.now().astimezone()
+        prefix = "system-configuration" if detailed else "system-extract"
+        name = f"{prefix}-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.tar.gz"
+        sections = [
+            ("os-release.txt", "Operating system identification", file_block("/etc/os-release")),
+            ("uname.txt", "Kernel and architecture", command_block("uname", ["uname", "-a"])),
+            ("uptime.txt", "Uptime and load", command_block("uptime", ["uptime"])),
+            ("cpu.txt", "CPU information", command_block("lscpu", ["lscpu"])),
+            ("memory.txt", "Memory summary", command_block("free", ["free", "-h"])),
+            ("memory-detailed.txt", "Kernel memory detail", file_block("/proc/meminfo")),
+            ("storage-devices.txt", "Block devices", command_block("lsblk", ["lsblk", "-a", "-o", "NAME,MODEL,SIZE,TYPE,FSTYPE,MOUNTPOINTS"])),
+            ("filesystem-usage.txt", "Filesystem usage", command_block("df", [
+                "df", "-h", "--output=fstype,size,used,avail,pcent,target"])),
+            ("mounts.txt", "Mount targets and types", command_block("findmnt", ["findmnt", "-o", "TARGET,FSTYPE"])),
+            ("network-addresses.txt", "Network addresses", command_block("ip address", ["ip", "-brief", "address"])),
+            ("network-routes.txt", "Network routes", command_block("ip route", ["ip", "route"])),
+            ("network-listen.txt", "Listening sockets", command_block("ss", ["ss", "-tulpn"])),
+            ("services-running.txt", "Running services", command_block("systemctl services", ["systemctl", "list-units", "--type=service", "--state=running", "--no-pager"])),
+            ("services-all.txt", "All loaded services", command_block("systemctl all services", ["systemctl", "list-units", "--type=service", "--all", "--no-pager"])),
+            ("timers.txt", "Systemd timers", command_block("systemctl timers", ["systemctl", "list-timers", "--all", "--no-pager"])),
+            ("users-groups.txt", "Account and group metadata", "\n".join(
+                [f"{u.pw_name}\t{u.pw_uid}\t{u.pw_gid}\t{u.pw_dir}\t{u.pw_shell}" for u in pwd.getpwall()]
+                + [f"{g.gr_name}\t{g.gr_gid}\t{','.join(g.gr_mem)}" for g in grp.getgrall()]) + "\n"),
+            ("installed-packages.txt", "Installed Debian packages", command_block("dpkg-query", ["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${Architecture}\t${Status}\n"])),
+            ("package-selections.txt", "DPKG package selections", command_block("dpkg selections", ["dpkg", "--get-selections"])),
+            ("held-packages.txt", "APT held packages", command_block("apt-mark", ["apt-mark", "showhold"])),
+            ("apt-sources.txt", "APT origin hosts (credentials, paths and options omitted)", apt_sources_text()),
+            ("snap-packages.txt", "Snap packages", command_block("snap", ["snap", "list"]) if shutil.which("snap") else "# snap\n(snap command not installed)\n"),
+            ("flatpak-packages.txt", "Flatpak packages", command_block("flatpak", ["flatpak", "list"]) if shutil.which("flatpak") else "# flatpak\n(flatpak command not installed)\n"),
+            ("python-packages.txt", "Python packages", command_block("pip", ["python3", "-m", "pip", "list", "--format=columns"]) if shutil.which("pip3") else "# pip\n(pip3 command not installed)\n"),
+            ("node-packages.txt", "Global npm packages", command_block("npm", ["npm", "ls", "-g", "--depth=0"]) if shutil.which("npm") else "# npm\n(npm command not installed)\n"),
+            ("cockpit-plugins.txt", "Installed Cockpit plugins", plugin_list(home)),
+            ("folder-structure.txt", "Folder names", folder_structure(home)),
+        ]
+        if detailed:
+            sections.extend([
+                ("configuration.json", "Structured comparison inventory",
+                 json.dumps(comparison_inventory(home), indent=2, sort_keys=True) + "\n"),
+                ("COMPARE.txt", "Comparison and replication guide",
+                 "Compare configuration.json from both archives with diff -u.\n"
+                 "Use packages and aptManual for package selection; unitFiles for service enablement;\n"
+                 "and configuredMounts, network, routes and folder-structure.txt for layout.\n"
+                 "This is a read-only inventory. Private configuration, credentials, data,\n"
+                 "application-specific settings and inaccessible paths must be migrated separately.\n"),
+            ])
+        contents = {filename: {"description": description, "text": text} for filename, description, text in sections}
+        digest = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
+        manifest = {
+            "createdAt": now.isoformat(timespec="seconds"),
+            "generator": "cockpit-system " + VERSION,
+            "user": username,
+            "host": osinfo(),
+            "kernel": os.uname().release,
+            "archiveName": name,
+            "files": {filename: {"description": item["description"], "sha256": digest(item["text"])}
+                      for filename, item in contents.items()},
+        }
+        contents["manifest.json"] = {"description": "Archive manifest", "text": json.dumps(manifest, indent=2, sort_keys=True) + "\n"}
+        contents["checksums.sha256"] = {
+            "description": "SHA256 checksums",
+            "text": "".join(f"{digest(item['text'])}  {filename}\n" for filename, item in sorted(contents.items())),
+        }
+        total = sum(len(item["text"].encode("utf-8")) for item in contents.values())
+        if total > EXTRACT_TOTAL_LIMIT:
+            raise RuntimeError("The system extract is too large to archive safely.")
+
+        output_dir = home / EXTRACT_DIR
+        output_dir.mkdir(mode=0o700, exist_ok=True)
+        info = output_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != entry.pw_uid or info.st_mode & 0o077:
+            raise RuntimeError("The extract directory must be a private directory owned by your account (mode 0700).")
+
+        fd, temporary_name = tempfile.mkstemp(prefix=".system-extract-", suffix=".tar.gz", dir=str(output_dir))
+        temporary = Path(temporary_name)
+        with os.fdopen(fd, "wb") as stream, tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            for filename, item in sorted(contents.items()):
+                data = item["text"].encode("utf-8")
+                member = tarfile.TarInfo(filename)
+                member.size, member.mode = len(data), 0o600
+                archive.addfile(member, io.BytesIO(data))
+        final = output_dir / name
+        os.replace(temporary, final)
+        temporary = None
+        return {
+            "name": name,
+            "path": str(final),
+            "size": final.stat().st_size,
+            "sha256": hashlib.sha256(final.read_bytes()).hexdigest(),
+            "createdAt": manifest["createdAt"],
+            "files": sorted(contents),
+            "user": username,
+        }
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
 def main(args):
+    if args in (["extract"], ["configuration"]):
+        print(json.dumps(generate_extract(detailed=args == ["configuration"])))
+        return
     if os.geteuid() != 0:
         raise RuntimeError("Administrative access is required.")
     if args == ["status"]:

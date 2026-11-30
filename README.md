@@ -12,6 +12,7 @@ System is a local Cockpit plugin for Debian and Ubuntu package patching. It is i
 - Show warnings when the `daily-self-patch.timer` or `apt-daily-upgrade.timer` is active. Where `/root/daily-self-patch` exists, jobs also take its `/run/lock/daily-self-patch.lock`; the other job may wait or time out. The System plugin does not disable or change the other timer. That timer may have its own reboot policy.
 - For Ubuntu, run an explicit preflight and then offer a separately confirmed one-click upgrade to the **next** release offered by `do-release-upgrade`. Debian package updates are supported, but one-click Debian distribution release upgrades are not implemented; they need the official interactive release procedure and review of APT sources. A kernel package upgrade is a routine APT upgrade, not necessarily a distribution release upgrade.
 - Check for a newer published GitHub release under Settings and, after confirmation, update the per-user interface and privileged helper. The updater validates `SHA256SUMS` over HTTPS and makes separate backups. These checksums are not independent signatures; only update if you trust the repository owner.
+- Generate a **System build extract** or **detailed configuration** from the Overview page. Both save a private timestamped `.tar.gz` under `~/system-extracts/` as the logged-in account and can be downloaded through Cockpit. Extract each detailed archive to a separate directory and compare `configuration.json` with `diff -u`. The file includes package versions and selection, service enablement, mount targets/types, network addresses and routes, selected kernel settings, and available container limits. The archive also includes resource summaries and a bounded folder listing. It does not collect raw service configuration, repository credentials, mount options, or file data; migrate those separately where needed.
 
 ## Safety and limitations
 
@@ -25,7 +26,7 @@ Clearing logs deletes only this plugin's completed log files and its history rec
 
 ## Local installation
 
-The plugin is installed per user at `~/.local/share/cockpit/cockpit-system/`; its root-owned helper is `/usr/local/sbin/cockpit-system-runner`. The helper stores logs and history in `/var/log/cockpit-system`, preflight state in `/var/lib/cockpit-system`, and operation locks in `/run/cockpit-system`. All privileged actions require Cockpit administrative access.
+The plugin is installed per user at `~/.local/share/cockpit/cockpit-system/`; its root-owned helper is `/usr/local/sbin/cockpit-system-runner`. The helper stores logs and history in `/var/log/cockpit-system`, preflight state in `/var/lib/cockpit-system`, and operation locks in `/run/cockpit-system`. All privileged actions require Cockpit administrative access. System extracts are written to the Cockpit user's own `~/system-extracts/` directory, owned by that user and readable only by them.
 
 The helper and interface do not perform upgrades or enable a schedule merely by being installed or opened. APT actions and schedule changes require an explicit button confirmation.
 
@@ -35,7 +36,7 @@ Keep the browser open during a GitHub update. The helper is updated first; if th
 
 ## Tests
 
-`python3 test-runner.py` and `node test-ui.js` use temporary directories and mocked commands. They do not install packages, modify real cron entries, perform release upgrades or create accounts. These tests do not replace real-browser, cross-distribution or real release-upgrade testing.
+`python3 test-runner.py` and `node test-ui.js` use temporary directories and mocked commands. They do not install packages, modify real cron entries, perform release upgrades, create accounts or write extracts into a real user profile. These tests do not replace real-browser, cross-distribution or real release-upgrade testing.
 
 `python3 test-updater.py` checks release archive validation, checksums, backup and rollback behavior using temporary paths and synthetic data. It must run as root in an isolated test environment to exercise root-owned helper checks; it does not access the real helper.
 

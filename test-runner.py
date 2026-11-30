@@ -4,6 +4,7 @@ import importlib.machinery
 import json
 import os
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,4 +175,34 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
     assert m.clear()["removed"] > 0
     assert outside.read_text() == "keep" and (m.LOGS / "unrelated.txt").exists()
     assert (m.LOGS / "20260101T010101Z-00000000.log").is_symlink()
-    print("Mocked package, preflight, release gating, scheduling, overlap and log safety tests passed.")
+
+    fake_home = root / "home" / "tester"
+    fake_home.mkdir(parents=True, exist_ok=True)
+    class FakePassword:
+        pw_name = "tester"
+        pw_dir = str(fake_home)
+        pw_uid = fake_home.stat().st_uid
+        pw_gid = fake_home.stat().st_gid
+    m.pwd.getpwuid = lambda uid: FakePassword()
+    m.osinfo = lambda: {"id": "ubuntu", "version": "26.10", "name": "Ubuntu", "host": "test"}
+    m.tree_lines = lambda base, depth, skip_top=(): "d etc\nf os-release\n"
+    m.plugin_list = lambda home: "cockpit-system\t0.1.2\n"
+    m.apt_sources_text = lambda: "sources.list\thttps://example.test\n"
+    assert "***:***@" in m.redact("deb https://user:pass@example.test stable main\n")
+    assert m.redact("token=abc123\n") == "token=REDACTED\n"
+    result = m.generate_extract(detailed=True)
+    archive = Path(result["path"])
+    assert archive.is_file() and result["size"] > 0 and result["user"] == "tester"
+    assert archive.parent == root / "home" / "tester" / "system-extracts"
+    if os.geteuid() == 0:
+        assert archive.stat().st_uid == FakePassword.pw_uid
+    with tarfile.open(archive, "r:gz") as tf:
+        names = tf.getnames()
+        assert {"manifest.json", "checksums.sha256", "installed-packages.txt", "folder-structure.txt",
+                "apt-sources.txt", "configuration.json", "COMPARE.txt"} <= set(names)
+        manifest = json.load(tf.extractfile("manifest.json"))
+        assert manifest["user"] == "tester" and manifest["generator"] == "cockpit-system " + m.VERSION
+        assert b"https://example.test" in tf.extractfile("apt-sources.txt").read()
+        assert b"d etc" in tf.extractfile("folder-structure.txt").read()
+        assert json.load(tf.extractfile("configuration.json"))["schema"] == 1
+    print("Mocked package, preflight, release gating, scheduling, overlap, log safety and system extract tests passed.")

@@ -93,6 +93,7 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-updater-test-") as direc
     binpath.mkdir()
     r.RUNNER = str(binpath / "cockpit-system-runner")
     Path(r.RUNNER).write_text('#!/usr/bin/python3 -I\nVERSION = "0.1.1"\n')
+    r.VERSION = "0.1.1"
     r.https_bytes = download
     lock = r.take_lock()
     try:

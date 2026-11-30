@@ -1,6 +1,7 @@
 "use strict";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.3";
+const VERSION_LABEL = `${VERSION}-local`;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -28,7 +29,14 @@ const state = {
     packages: null, packagesError: "", packagesBusy: false, packagesChecked: 0, packagesMarker: "",
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
+    extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
 };
+function formatBytes(n) {
+    if (!Number.isFinite(n) || n < 0) return "unknown size";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MiB`;
+}
 let poll = null;
 
 function toast(message, bad = false) {
@@ -168,6 +176,46 @@ function clearLogs() {
             await refresh();
         });
 }
+function generateExtract(detailed = false) {
+    modal(detailed ? "Generate detailed configuration" : "Generate system extract", [
+        h("p", {}, detailed
+            ? "Create a timestamped archive with the system summary and a structured inventory for comparing packages, services, mounts, network configuration and system settings."
+            : "Create a timestamped archive with installed packages, resources, services, networking, mount points and folder names."),
+        h("p", { class: "help" }, "Saved under your profile’s system-extracts folder. The report uses selected inventory fields and omits raw service configuration and mount options."),
+    ], "Generate", async () => {
+        state.extractBusy = true; state.extractError = ""; render();
+        try {
+            state.extractResult = await SYS.extract(detailed);
+            toast(`Extract saved to ${state.extractResult.path}`);
+        } catch (e) {
+            state.extractError = e.message; toast(e.message, true);
+        } finally {
+            state.extractBusy = false; render();
+        }
+    });
+}
+async function downloadExtract() {
+    const result = state.extractResult;
+    if (!result) return;
+    state.extractDownloading = true; render();
+    const file = cockpit.file(result.path, { binary: true });
+    try {
+        const bytes = await file.read();
+        if (!bytes) throw new Error("The archive is no longer available.");
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/gzip" }));
+        const link = h("a", { href: url, download: result.name, style: "display:none" });
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        toast(`Downloaded ${result.name}`);
+    } catch (e) {
+        toast(`Download failed: ${e.message}`, true);
+    } finally {
+        file.close();
+        state.extractDownloading = false; render();
+    }
+}
 function scheduleEnable() {
     const time = state.scheduleTime;
     const duplicate = state.data?.legacyPatchTimer === "active" || state.data?.aptDailyTimer === "active";
@@ -227,6 +275,20 @@ function releaseSummary() {
         button(state.releaseBusy ? "Checking…" : "Check release availability", checkRelease,
             { disabled: state.releaseBusy || !!state.data?.running || state.data?.version !== VERSION }));
 }
+function extractPanel(d) {
+    const disabled = state.extractBusy || state.busy || d.version !== VERSION;
+    return panel("System build extract",
+        h("p", {}, "Generate a dated archive for documentation or support. It is saved in your own profile under system-extracts and can then be downloaded directly here."),
+        state.extractError ? banner("bad", state.extractError) : null,
+        h("div", { class: "row" },
+            button(state.extractBusy ? "Generating…" : "Generate extract", () => generateExtract(), { disabled }),
+            button("Generate detailed configuration", () => generateExtract(true), { disabled }),
+            state.extractResult ? button(state.extractDownloading ? "Preparing…" : "Download last extract", downloadExtract,
+                { kind: "primary", disabled: state.extractDownloading }) : null),
+        state.extractResult ? h("p", { class: "sub mono" }, state.extractResult.path,
+            ` · ${formatBytes(state.extractResult.size)}`) : null,
+        h("p", { class: "help" }, "Includes OS and kernel details, CPU, memory, disks, mounts, network, services, timers, installed packages and APT sources, plus a depth-limited folder name listing. File contents, password hashes and stored credentials are not copied."));
+}
 function overview(d) {
     return [title("Overview", "Patching and release upgrades for Debian and Ubuntu."), warnings(d),
         panel("System", h("p", {}, d.os.name, ` · ${d.os.host}`),
@@ -234,7 +296,7 @@ function overview(d) {
                 ` · starts at boot: ${d.cronEnabled === "enabled" ? "yes" : "no"}`),
             h("p", {}, "System plugin schedule: ", badge(d.schedule.enabled ? `Daily ${d.schedule.time}` : "Disabled", d.schedule.enabled ? "ok" : "")),
             h("p", { class: "help" }, "Routine updates use apt-get upgrade without package removals. Release upgrades are separate and are never scheduled.")),
-        packageSummary(), releaseSummary()];
+        extractPanel(d), packageSummary(), releaseSummary()];
 }
 function updates(d) {
     const osSupported = ["debian", "ubuntu"].includes(d.os.id);
@@ -299,7 +361,7 @@ function settingsPage(d) {
         : `Installed version is newer than GitHub release ${state.github.tag}.`;
     return [title("Settings", "Version information and GitHub updates."), warnings(d),
         panel("System web interface and helper",
-            h("p", {}, `Interface version: ${VERSION} · Helper version: ${d.version || "unknown"}`),
+            h("p", {}, `Interface version: ${VERSION_LABEL} · Helper version: ${d.version || "unknown"}`),
             h("p", {}, message),
             h("div", { class: "row" },
                 button(state.githubBusy ? "Checking…" : "Check GitHub", checkGithub, { disabled: state.githubBusy || state.busy }),
@@ -317,7 +379,7 @@ function render() {
     else if (!state.data) body = [title("System", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
     else body = [state.error ? banner("bad", state.error) : null, (pages[state.page] || overview)(state.data)];
     root.replaceChildren(
-        h("header", { class: "topbar" }, h("div", { class: "brand" }, h("span", { class: "logo" }, "S"), "System", h("span", { class: "chip" }, VERSION)),
+        h("header", { class: "topbar" }, h("div", { class: "brand" }, h("span", { class: "logo" }, "S"), "System", h("span", { class: "chip" }, VERSION_LABEL)),
             h("span", { class: "spacer" }), button("Refresh", refresh)),
         h("div", { class: "main" },
             h("nav", { class: "sidebar" }, h("div", { class: "sec" }, "System"), Object.entries(labels).map(([id, text]) =>

@@ -49,6 +49,8 @@ const SYS = (() => {
         return run([RUNNER, "log", id]);
     };
     const clear = async () => JSON.parse(await run([RUNNER, "clear"]));
+    const extract = async (detailed = false) =>
+        JSON.parse(await run([RUNNER, detailed ? "configuration" : "extract"], false));
     const schedule = (action, time) => {
         if (!["enable", "disable"].includes(action)) throw new Error("Invalid schedule action.");
         if (action === "enable" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("Enter a valid HH:MM time.");
@@ -61,5 +63,5 @@ const SYS = (() => {
         return run(["systemd-run", "--quiet", "--no-block", "--collect", `--unit=${unit}`,
             `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
     };
-    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, schedule, start };
+    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract, schedule, start };
 })();
