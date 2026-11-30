@@ -1,7 +1,8 @@
 // Simulated UI and Cockpit calls; never invokes the real runner.
 const fs=require("fs"),vm=require("vm"),assert=require("assert"),path=require("path");
-class N{constructor(tag){this.tag=tag;this.children=[];this.events={};this.classList={toggle(){}}}append(...x){this.children.push(...x)}setAttribute(k,v){this[k]=v}addEventListener(k,v){this.events[k]=v}click(){}}
-const doc={createElement:t=>new N(t),createTextNode:t=>String(t),addEventListener(){},querySelector(){return null}};
+const downloads=[];
+class N{constructor(tag){this.tag=tag;this.children=[];this.events={};this.classList={toggle(){}}}append(...x){this.children.push(...x)}setAttribute(k,v){this[k]=v}addEventListener(k,v){this.events[k]=v}click(){downloads.push(this.download)}remove(){}}
+const doc={body:new N("body"),createElement:t=>new N(t),createTextNode:t=>String(t),addEventListener(){},querySelector(){return null}};
 const calls=[];
 let failApply=false;
 const cockpit={spawn:(args,opts)=>{
@@ -12,7 +13,7 @@ const cockpit={spawn:(args,opts)=>{
     if(["extract","configuration"].includes(args.at(-1)))return Promise.resolve('{"name":"system-extract-test.tar.gz","path":"/home/tester/system-extracts/system-extract-test.tar.gz","size":2048}');
     return Promise.resolve("{}");
 },user:()=>Promise.resolve({name:"tester"}),file:()=>({read:()=>Promise.resolve(new Uint8Array([1,2,3])),close(){}})};
-const ctx=vm.createContext({cockpit,document:doc,Node:N,console,setTimeout:()=>0,clearTimeout(){}});
+const ctx=vm.createContext({cockpit,document:doc,Node:N,console,URL,Blob,setTimeout:()=>0,clearTimeout(){}});
 vm.runInContext(fs.readFileSync(path.join(__dirname,"system.js"),"utf8")+"\n"+fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),ctx);
 const nodes=n=>Array.isArray(n)?n.flatMap(nodes):n instanceof N?[n,...n.children.flatMap(nodes)]:[];
 const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatMap(words):[String(n)];
@@ -51,7 +52,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.1.3",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.1.4",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -80,7 +81,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.1.4"};d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.1.5"};d.running=null',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
     button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update from GitHub"));
     assert(button&&!button.disabled);
@@ -88,9 +89,18 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(captured[0]==="Update System from GitHub"&&started.length===1);
     vm.runInContext('state.data=d;state.extractResult={path:"/tmp/system-extract-test.tar.gz",name:"system-extract-test.tar.gz",size:2048};state.extractBusy=false;state.extractDownloading=false;',ctx);
     page=vm.runInContext("overview(d)",ctx);
-    assert(words(page).some(x=>x.includes("Generate extract")));
-    assert(words(page).includes("Generate detailed configuration"));
-    assert(words(page).some(x=>x.includes("Download last extract")));
+    assert(words(page).includes("Generate and download system extract"));
+    assert(words(page).includes("Download again"));
+    ctx.generate = detailed => {
+        assert.strictEqual(detailed, true);
+        return Promise.resolve({path:"/home/tester/system-extracts/full.tar.gz",name:"full.tar.gz",size:2048});
+    };
+    vm.runInContext("SYS.extract = generate", ctx);
+    await nodes(page).find(n=>n.tag==="button"&&words(n).includes("Generate and download system extract")).events.click();
+    assert.deepStrictEqual(downloads, ["full.tar.gz"]);
+    cockpit.file=()=>({read:()=>Promise.reject(new Error("simulated error")),close(){}});
+    await vm.runInContext("generateExtract()",ctx);
+    assert.match(vm.runInContext("state.extractError",ctx), /Archive saved on the server/);
     assert(words(page).some(x=>x.includes("2.0 KiB")));
     console.log("UI package/release display, update confirmation, release gates, system extract and safe Cockpit command tests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});

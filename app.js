@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.3";
+const VERSION = "0.1.4";
 const VERSION_LABEL = `${VERSION}-local`;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -176,30 +176,25 @@ function clearLogs() {
             await refresh();
         });
 }
-function generateExtract(detailed = false) {
-    modal(detailed ? "Generate detailed configuration" : "Generate system extract", [
-        h("p", {}, detailed
-            ? "Create a timestamped archive with the system summary and a structured inventory for comparing packages, services, mounts, network configuration and system settings."
-            : "Create a timestamped archive with installed packages, resources, services, networking, mount points and folder names."),
-        h("p", { class: "help" }, "Saved under your profile’s system-extracts folder. The report uses selected inventory fields and omits raw service configuration and mount options."),
-    ], "Generate", async () => {
-        state.extractBusy = true; state.extractError = ""; render();
-        try {
-            state.extractResult = await SYS.extract(detailed);
-            toast(`Extract saved to ${state.extractResult.path}`);
-        } catch (e) {
-            state.extractError = e.message; toast(e.message, true);
-        } finally {
-            state.extractBusy = false; render();
-        }
-    });
+async function generateExtract() {
+    if (state.extractBusy || state.extractDownloading) return;
+    state.extractBusy = true; state.extractError = ""; render();
+    try {
+        state.extractResult = await SYS.extract(true);
+        await downloadExtract();
+    } catch (e) {
+        state.extractError = `Could not generate the archive: ${e.message}`;
+    } finally {
+        state.extractBusy = false; render();
+    }
 }
 async function downloadExtract() {
     const result = state.extractResult;
-    if (!result) return;
-    state.extractDownloading = true; render();
-    const file = cockpit.file(result.path, { binary: true });
+    if (!result || state.extractDownloading) return;
+    state.extractDownloading = true; state.extractError = ""; render();
+    let file;
     try {
+        file = cockpit.file(result.path, { binary: true });
         const bytes = await file.read();
         if (!bytes) throw new Error("The archive is no longer available.");
         const url = URL.createObjectURL(new Blob([bytes], { type: "application/gzip" }));
@@ -208,11 +203,11 @@ async function downloadExtract() {
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
-        toast(`Downloaded ${result.name}`);
+        toast("Archive saved on the server. Browser download requested.");
     } catch (e) {
-        toast(`Download failed: ${e.message}`, true);
+        state.extractError = `Archive saved on the server. Browser download failed: ${e.message}`;
     } finally {
-        file.close();
+        file?.close();
         state.extractDownloading = false; render();
     }
 }
@@ -276,15 +271,15 @@ function releaseSummary() {
             { disabled: state.releaseBusy || !!state.data?.running || state.data?.version !== VERSION }));
 }
 function extractPanel(d) {
-    const disabled = state.extractBusy || state.busy || d.version !== VERSION;
+    const disabled = state.extractBusy || state.extractDownloading || state.busy || d.version !== VERSION;
     return panel("System build extract",
-        h("p", {}, "Generate a dated archive for documentation or support. It is saved in your own profile under system-extracts and can then be downloaded directly here."),
+        h("p", {}, "Create one archive with the system summary and detailed comparison files. It saves a copy in ~/system-extracts/ on the server and automatically starts a browser download."),
         state.extractError ? banner("bad", state.extractError) : null,
         h("div", { class: "row" },
-            button(state.extractBusy ? "Generating…" : "Generate extract", () => generateExtract(), { disabled }),
-            button("Generate detailed configuration", () => generateExtract(true), { disabled }),
-            state.extractResult ? button(state.extractDownloading ? "Preparing…" : "Download last extract", downloadExtract,
-                { kind: "primary", disabled: state.extractDownloading }) : null),
+            button(state.extractDownloading ? "Preparing download…" : state.extractBusy ? "Generating…" : "Generate and download system extract",
+                generateExtract, { kind: "primary", disabled }),
+            state.extractResult && !state.extractBusy && !state.extractDownloading
+                ? button("Download again", downloadExtract) : null),
         state.extractResult ? h("p", { class: "sub mono" }, state.extractResult.path,
             ` · ${formatBytes(state.extractResult.size)}`) : null,
         h("p", { class: "help" }, "Includes OS and kernel details, CPU, memory, disks, mounts, network, services, timers, installed packages and APT sources, plus a depth-limited folder name listing. File contents, password hashes and stored credentials are not copied."));
