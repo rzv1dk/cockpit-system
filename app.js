@@ -1,7 +1,7 @@
 "use strict";
 
 const VERSION = "0.1.7";
-const VERSION_LABEL = `${VERSION}-local`;
+const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
