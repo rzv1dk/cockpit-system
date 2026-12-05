@@ -28,7 +28,7 @@ LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 WEB_UNIT = "cockpit-system-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
 WEB_TABLE = "cockpit_system_web"
@@ -65,7 +65,7 @@ EXTRACT_DIR = "system-extracts"
 EXTRACT_LIMIT = 8 * 1024 * 1024
 EXTRACT_TOTAL_LIMIT = 48 * 1024 * 1024
 TREE_LIMIT = 50000
-SKIP_ROOT_DIRS = {"proc", "sys", "dev", "run", "mnt", "media", "local-zfs1", "local-zfs2"}
+SKIP_ROOT_DIRS = {"proc", "sys", "dev", "run", "mnt", "media"}
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l", "UCF_FORCE_CONFFOLD": "1"}
 APT = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3",

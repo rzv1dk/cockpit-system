@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.1.8",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.1.9",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,7 +82,9 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.1.9"};d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.1.10"};state.installType="manual";d.running=null',ctx);
+    assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
+    vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
     button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update from GitHub"));
     assert(button&&!button.disabled);

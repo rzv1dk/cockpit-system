@@ -29,9 +29,23 @@ const SYS = (() => {
         }
         return 0;
     }
+    const installationScript = `active=$(LC_ALL=C cockpit-bridge --packages | sed -nE 's/^cockpit-system[[:space:]]{2,}.*[[:space:]]{2,}(\\/.*)$/\\1/p') || exit 1
+data_home="\${XDG_DATA_HOME:-$HOME/.local/share}"
+case "$data_home" in /*) ;; *) data_home="$HOME/.local/share";; esac
+dest="$data_home/cockpit/cockpit-system"
+`;
+    const installation = () => run(["sh", "-c", installationScript + `
+if [ -z "$active" ]; then echo unknown
+elif [ "$active" = "$dest" ] && [ "$(id -u)" != 0 ]; then echo user
+else echo manual
+fi`], false).then(out => out.trim(), () => "unknown");
+
     async function updateFromGithub(tag) {
         if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Invalid GitHub release tag.");
-        const command = 'exec /usr/bin/python3 "$HOME/.local/share/cockpit/cockpit-system/updater.py" "$@"';
+        const command = `set -e
+${installationScript}
+[ "$active" = "$dest" ] && [ "$(id -u)" != 0 ] || { echo "Update the active installation using its original installation method." >&2; exit 1; }
+exec /usr/bin/python3 "$dest/updater.py" "$@"`;
         const stage = JSON.parse(await run(["sh", "-c", command, "system-updater", "prepare", tag], false));
         if (!/^stage-[A-Za-z0-9_]+$/.test(stage.stage || "") || stage.version !== tag.slice(1))
             throw new Error("Invalid staged update.");
@@ -82,5 +96,5 @@ const SYS = (() => {
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
     return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract,
-        listExtracts, downloadUrl, schedule, start, webRedirect };
+        listExtracts, downloadUrl, schedule, start, webRedirect, installation };
 })();

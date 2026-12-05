@@ -15,8 +15,11 @@ import urllib.request
 from pathlib import Path
 
 REPO = "rzv1dk/cockpit-system"
-DEST = Path.home() / ".local/share/cockpit/cockpit-system"
-BACKUPS = Path.home() / ".local/share/cockpit/cockpit-system-backups"
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+if not DATA_HOME.is_absolute():
+    DATA_HOME = Path.home() / ".local/share"
+DEST = DATA_HOME / "cockpit/cockpit-system"
+BACKUPS = DATA_HOME / "cockpit/cockpit-system-backups"
 UI_FILES = {"app.js", "system.js", "app.css", "index.html", "manifest.json", "README.md", "VERSION", "updater.py"}
 EXPECTED = UI_FILES | {"cockpit-system-runner"}
 

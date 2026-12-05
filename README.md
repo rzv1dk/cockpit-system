@@ -28,6 +28,8 @@ Clearing logs deletes only this plugin's completed log files and its history rec
 
 ## Local installation
 
+Use the in-app GitHub updater only when Cockpit is loading the signed-in user's copy, including a custom `XDG_DATA_HOME`. For a system-wide or custom installation, update the interface and root helper together using the original installation method. Settings links to the release downloads.
+
 The plugin is installed per user at `~/.local/share/cockpit/cockpit-system/`; its root-owned helper is `/usr/local/sbin/cockpit-system-runner`. The helper stores logs and history in `/var/log/cockpit-system`, preflight state in `/var/lib/cockpit-system`, and operation locks in `/run/cockpit-system`. All privileged actions require Cockpit administrative access. System extracts are written to the Cockpit user's own `~/system-extracts/` directory, owned by that user and readable only by them.
 
 The helper and interface do not perform upgrades or enable a schedule merely by being installed or opened. APT actions and schedule changes require an explicit button confirmation.

@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.8";
+const VERSION = "0.1.9";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -31,6 +31,7 @@ const state = {
     github: null, githubError: "", githubBusy: false,
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
     webRedirect: null, webRedirectError: "", webRedirectBusy: false,
+    installType: null,
 };
 function formatBytes(n) {
     if (!Number.isFinite(n) || n < 0) return "unknown size";
@@ -104,7 +105,7 @@ async function checkGithub() {
 }
 function updateFromGithub() {
     const tag = state.github?.tag;
-    if (!tag || SYS.compareVersions(VERSION, tag) !== -1) return;
+    if (state.installType !== "user" || !tag || SYS.compareVersions(VERSION, tag) !== -1) return;
     modal("Update System from GitHub", [
         h("p", {}, `Install ${tag} from the public rzv1dk/cockpit-system release? Downloaded files are checked against SHA256SUMS over HTTPS, but are not independently signed.`),
         banner("warn", "Only continue if you trust this GitHub repository: the updated helper runs with administrative privileges. Existing helper and interface files are backed up. Keep this page open until the update completes. If an update fails partway, the helper and interface may temporarily have different versions. A scheduled job starting while the helper is replaced may be skipped."),
@@ -431,8 +432,12 @@ function settingsPage(d) {
             h("p", {}, message),
             h("div", { class: "row" },
                 button(state.githubBusy ? "Checking…" : "Check GitHub", checkGithub, { disabled: state.githubBusy || state.busy }),
-                button("Update from GitHub", updateFromGithub, { kind: "primary",
-                    disabled: cmp !== -1 || state.githubBusy || state.busy || !!d.running })),
+                state.installType === "user" ? button("Update from GitHub", updateFromGithub, { kind: "primary",
+                    disabled: cmp !== -1 || state.githubBusy || state.busy || !!d.running }) : null),
+            state.installType === "manual" || state.installType === "unknown"
+                ? h("p", { class: "help" }, "Update system-wide or custom installations using their original installation method. ",
+                    h("a", { href: "https://github.com/rzv1dk/cockpit-system/releases", target: "_blank", rel: "noopener noreferrer" }, "GitHub releases"))
+                : null,
             h("p", { class: "help" }, "Only newer published releases from rzv1dk/cockpit-system are offered. Updates verify SHA256SUMS over HTTPS, back up both components, and require confirmation. Checksums are not independent signatures."))];
 }
 const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, settings: settingsPage };
@@ -457,6 +462,7 @@ function route() {
     state.page = pages[p] ? p : "overview";
     render();
     if (state.page === "settings" && state.admin === true && state.data?.version === VERSION) loadWebRedirect();
+    if (state.page === "settings") SYS.installation().then(type => { state.installType = type; render(); });
 }
 function watchSuperuser() {
     try {
