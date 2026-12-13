@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -548,7 +548,7 @@ async function loadCockpitPages() {
 
 const PAGE_SOURCES = {
     collection: () => "This collection",
-    core: page => `Cockpit itself (${page.owner})`,
+    core: page => `Cockpit's core package ${page.owner}`,
     package: page => `Ubuntu package ${page.owner}`,
     account: () => "Your Cockpit folder",
     files: () => "Added by hand",
@@ -602,7 +602,9 @@ function cockpitPagesPanel() {
                 h("td", {}, h("div", {}, page.name), h("div", { class: "sub" }, page.path)),
                 h("td", {}, PAGE_SOURCES[page.kind](page)),
                 h("td", { class: "act" }, page.kind === "core"
-                    ? h("span", { class: "sub", title: "Cockpit needs this page" }, "Part of Cockpit")
+                    ? h("div", { class: "core-page", title: `Removing it would mean removing ${page.owner}, which Cockpit needs to run.` },
+                        badge("Built into Cockpit", "info"),
+                        h("div", { class: "sub" }, "Can't be removed separately"))
                     : button(state.pageRemoving === page.name ? "Removing…" : "Remove", () => void removeCockpitPage(page),
                         { kind: "danger", disabled: busy })))))),
         h("div", { class: "panel-body" }, h("p", { class: "help" },
