@@ -29,7 +29,7 @@ RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 OTHER_PATCHER = Path("/etc/cockpit-system/other-patcher.json")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 WEB_UNIT = "cockpit-system-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
 WEB_TABLE = "cockpit_system_web"
@@ -958,6 +958,175 @@ def saved_extracts():
     return sorted(entries, key=lambda entry: ARCHIVE_NAME.fullmatch(entry["name"])[1], reverse=True)
 
 
+# ---------- Cockpit pages: list every page Cockpit loads, and remove one ----------
+COCKPIT_SYSTEM_DIRS = (Path("/usr/local/share/cockpit"), Path("/usr/share/cockpit"))
+# Debian packages that are Cockpit itself: their pages can't be removed here.
+COCKPIT_CORE = {"cockpit", "cockpit-bridge", "cockpit-ws", "cockpit-system"}
+# This collection's plugins: removed with install-all.sh, which also handles their services.
+COLLECTION = {"storage-console": "storage-console", "cloud-sync": "cloud-sync", "cockpit-system": "system",
+              "disk-usage": "media-manager", "cockpit-plugins": "media-manager"}
+PAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+REMOVED_PAGES = STATE / "removed-pages"
+
+
+def cockpit_account(user):
+    if not isinstance(user, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", user):
+        raise RuntimeError("Invalid user name.")
+    try:
+        entry = pwd.getpwnam(user)
+    except KeyError:
+        raise RuntimeError("No such user.") from None
+    if entry.pw_uid == 0:
+        raise RuntimeError("Choose the Cockpit account, not root.")
+    return entry
+
+
+def page_manifest(folder):
+    try:
+        if (folder / "manifest.json").stat().st_size > 256 * 1024:
+            return None
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def page_labels(manifest):
+    labels = []
+    for section in ("menu", "tools", "dashboard"):
+        entries = manifest.get(section)
+        if isinstance(entries, dict):
+            for entry in entries.values():
+                if isinstance(entry, dict) and isinstance(entry.get("label"), str):
+                    labels.append(entry["label"][:80])
+    return labels
+
+
+def dpkg_owner(path):
+    try:
+        out = subprocess.run(["dpkg-query", "-S", str(path)], capture_output=True, text=True, timeout=30,
+                             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    for line in out.stdout.splitlines():
+        packages, _, owned = line.partition(": ")
+        if owned.strip() == str(path):
+            return packages.split(",")[0].split(":")[0].strip() or None
+    return None
+
+
+def page_locations(user):
+    """Folders Cockpit loads pages from for this account, highest priority first."""
+    home = Path(cockpit_account(user).pw_dir)
+    return [("account", home / ".local/share/cockpit"), *(("system", d) for d in COCKPIT_SYSTEM_DIRS)]
+
+
+def find_page(user, name, kinds=("account", "system")):
+    if not isinstance(name, str) or not PAGE_NAME.fullmatch(name):
+        raise RuntimeError("Invalid page name.")
+    for where, base in page_locations(user):
+        folder = base / name
+        if where in kinds and (folder / "manifest.json").exists():
+            return where, base, folder
+    return None
+
+
+def describe_page(where, folder):
+    manifest = page_manifest(folder)
+    if manifest is None:
+        return None
+    labels = page_labels(manifest)
+    if not labels:  # libraries and the shell itself have no menu entry
+        return None
+    owner = dpkg_owner(folder) if where == "system" and not folder.is_symlink() else None
+    if folder.name in COLLECTION:
+        kind = "collection"
+    elif owner in COCKPIT_CORE:
+        kind = "core"
+    elif owner:
+        kind = "package"
+    else:
+        kind = "account" if where == "account" else "files"
+    return {"name": folder.name, "labels": labels, "path": str(folder), "where": where, "owner": owner,
+            "kind": kind, "installer": COLLECTION.get(folder.name)}
+
+
+def cockpit_pages(user):
+    seen, pages = set(), []
+    for where, base in page_locations(user):
+        try:
+            folders = sorted(p for p in base.iterdir() if PAGE_NAME.fullmatch(p.name))
+        except OSError:
+            continue
+        for folder in folders:
+            if folder.name in seen or not (folder / "manifest.json").exists():
+                continue
+            page = describe_page(where, folder)
+            if page:
+                seen.add(folder.name)
+                pages.append(page)
+    return sorted(pages, key=lambda page: page["labels"][0].lower())
+
+
+def apt_removals(package):
+    out = subprocess.run(["apt-get", "-s", "remove", package], capture_output=True, text=True, timeout=120,
+                         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    if out.returncode != 0:
+        raise RuntimeError(f"apt could not plan removing {package}: {out.stderr.strip()[-300:]}")
+    return sorted({m[1] for m in re.finditer(r"^Remv ([^ :]+)", out.stdout, re.M)})
+
+
+def remove_page(user, name, dry_run):
+    found = find_page(user, name)
+    if not found:
+        raise RuntimeError(f"There is no Cockpit page called {name}.")
+    where, base, folder = found
+    page = describe_page(where, folder)
+    if not page:
+        raise RuntimeError(f"{name} has no menu entry to remove.")
+    if page["kind"] == "collection":
+        raise RuntimeError(f"Remove {name} from the plugin list above, which also stops its services.")
+    if page["kind"] == "core":
+        raise RuntimeError(f"{name} is part of Cockpit itself ({page['owner']}) and can't be removed.")
+    if page["kind"] == "package":
+        packages = apt_removals(page["owner"])
+        blocked = sorted(set(packages) & COCKPIT_CORE)
+        if blocked:
+            raise RuntimeError(f"Removing {page['owner']} would also remove {', '.join(blocked)}, which Cockpit needs.")
+        if dry_run:
+            return {**page, "packages": packages}
+        out = subprocess.run(["apt-get", "remove", "-y", page["owner"]], capture_output=True, text=True, timeout=900,
+                             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"})
+        if out.returncode != 0:
+            raise RuntimeError(f"apt could not remove {page['owner']}: {out.stderr.strip()[-300:]}")
+        return {**page, "packages": packages, "removed": True}
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if page["kind"] == "account":
+        target = base / f"{name}-backups" / stamp
+        if dry_run:
+            return {**page, "moveTo": str(target)}
+        # Moved by the account itself, so a planted link can't make root write elsewhere.
+        moved = subprocess.run(["runuser", "-u", user, "--", "sh", "-eu", "-c",
+                                'mkdir -p "$1"; d="$1/$2"; n=1; while [ -e "$d" ]; do d="$1/$2-$n"; n=$((n+1)); done; mv "$3" "$d"; printf %s "$d"',
+                                "sh", str(base / f"{name}-backups"), stamp, str(folder)],
+                               capture_output=True, text=True, timeout=60)
+        if moved.returncode != 0:
+            raise RuntimeError(f"Could not move {folder}: {moved.stderr.strip()[-300:]}")
+        return {**page, "moveTo": moved.stdout, "removed": True}
+    target = REMOVED_PAGES / f"{name}-{stamp}"
+    if dry_run:
+        return {**page, "moveTo": str(target)}
+    REMOVED_PAGES.mkdir(parents=True, exist_ok=True, mode=0o700)
+    n = 1
+    while target.exists():
+        target = REMOVED_PAGES / f"{name}-{stamp}-{n}"
+        n += 1
+    shutil.move(str(folder), str(target))
+    return {**page, "moveTo": str(target), "removed": True}
+
+
 def main(args):
     if args in (["extract"], ["configuration"]):
         print(json.dumps(generate_extract(detailed=args == ["configuration"])))
@@ -979,6 +1148,10 @@ def main(args):
         print(json.dumps(self_update(args[1])))
     elif len(args) == 2 and args[0] == "log":
         print(read_log(args[1]))
+    elif len(args) == 2 and args[0] == "pages":
+        print(json.dumps(cockpit_pages(args[1])))
+    elif len(args) in (3, 4) and args[0] == "remove-page" and args[3:] in ([], ["--dry-run"]):
+        print(json.dumps(remove_page(args[1], args[2], args[3:] == ["--dry-run"])))
     elif args == ["clear"]:
         print(json.dumps(clear()))
     elif len(args) in (2, 3) and args[0] == "schedule":

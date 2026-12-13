@@ -93,6 +93,16 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
           versionFile: "payload/VERSION", installer: "media-manager" },
     ];
     const INSTALL_ALL = "/usr/local/sbin/cockpit-plugins-update";
+    const accountName = user => {
+        if (!/^[A-Za-z0-9._-]+$/.test(user || "")) throw new Error("Unknown Cockpit account.");
+        return user;
+    };
+    /* Every page in Cockpit's menu for this account, with where it comes from. */
+    const pages = async user => JSON.parse(await run([RUNNER, "pages", accountName(user)]));
+    async function removePage(user, name, dryRun) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name || "")) throw new Error("Invalid page name.");
+        return JSON.parse(await run([RUNNER, "remove-page", accountName(user), name, ...(dryRun ? ["--dry-run"] : [])]));
+    }
     /* The version on a plugin's main branch, which can be newer than its latest release. */
     async function githubMain(plugin) {
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(plugin.repo) || !/^[A-Za-z0-9_./-]+$/.test(plugin.versionFile))
@@ -182,6 +192,6 @@ print(json.dumps({"plugins": {n: {"path": found[n], "version": version(n, found[
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
     return { status, updates, releaseAvailability, githubLatest, githubMain, compareVersions, updateFromGithub, log, clear, extract,
-        PLUGINS, plugins, updateMediaManager, installAll, INSTALL_ALL,
+        PLUGINS, plugins, updateMediaManager, installAll, INSTALL_ALL, pages, removePage,
         listExtracts, downloadUrl, schedule, start, webRedirect, installation };
 })();

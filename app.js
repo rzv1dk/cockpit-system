@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -54,6 +54,7 @@ const state = {
     github: null, githubError: "", githubBusy: false,
     plugins: null, pluginsError: "", pluginsBusy: false, pluginLatest: {}, pluginsChecked: false, pluginInstalling: "",
     installRun: null, // { title, output, running, ok }
+    cockpitPages: null, cockpitPagesError: "", pageRemoving: "",
     otherRepos: null, otherLatest: {}, otherDraft: "", otherStatus: "",
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
     webRedirect: null, webRedirectError: "", webRedirectBusy: false,
@@ -532,6 +533,82 @@ function runInstallAll(only, label, remove = false) {
     });
 }
 
+/* ---------- Every page in Cockpit's menu, and removing one ---------- */
+async function loadCockpitPages() {
+    if (state.admin !== true) return;
+    state.cockpitPagesError = "";
+    try {
+        state.cockpitPages = await SYS.pages((await cockpit.user()).name);
+    } catch (e) {
+        state.cockpitPages = null;
+        state.cockpitPagesError = e.message;
+    }
+    render();
+}
+
+const PAGE_SOURCES = {
+    collection: () => "This collection",
+    core: page => `Cockpit itself (${page.owner})`,
+    package: page => `Ubuntu package ${page.owner}`,
+    account: () => "Your Cockpit folder",
+    files: () => "Added by hand",
+};
+
+async function removeCockpitPage(page) {
+    const label = page.labels.join(", ");
+    if (page.kind === "collection") return runInstallAll(page.installer, "Remove", true);
+    const user = (await cockpit.user()).name;
+    let plan;
+    try {
+        plan = await SYS.removePage(user, page.name, true);
+    } catch (e) {
+        return toast(e.message, true);
+    }
+    const body = page.kind === "package" ? [
+        h("p", {}, `Remove ${label} by removing the Ubuntu package ${page.owner} with apt?`),
+        plan.packages.length > 1 ? h("p", {}, "apt will also remove these packages, which depend on it:") : null,
+        plan.packages.length > 1 ? h("ul", {}, plan.packages.filter(name => name !== page.owner).map(name => h("li", {}, name))) : null,
+        h("p", { class: "help" }, "Their settings files are kept, and you can install the package again with apt."),
+    ] : [
+        h("p", {}, `Remove ${label} from Cockpit?`),
+        h("p", {}, `Its folder ${page.path} is moved to ${plan.moveTo}, so it can be put back.`),
+    ];
+    modal(`Remove ${label}`, body, "Remove", async () => {
+        state.pageRemoving = page.name; render();
+        try {
+            await SYS.removePage(user, page.name, false);
+            toast(`Removed ${label}. Reload Cockpit to update its menu.`);
+        } finally {
+            state.pageRemoving = "";
+            await Promise.all([loadCockpitPages(), loadPlugins()]);
+        }
+    });
+}
+
+function cockpitPagesPanel() {
+    const head = h("div", { class: "panel-title" }, "Cockpit pages", h("span", { class: "spacer" }),
+        state.admin === true ? button("Refresh", loadCockpitPages, { disabled: !!state.pageRemoving }) : null);
+    if (state.admin !== true)
+        return h("div", { class: "panel" }, head, h("div", { class: "panel-body" },
+            "Turn on administrative access in Cockpit's top bar to list and remove the pages in Cockpit's menu."));
+    if (state.cockpitPagesError) return h("div", { class: "panel" }, head, h("div", { class: "panel-body" }, banner("bad", state.cockpitPagesError)));
+    if (!state.cockpitPages) return h("div", { class: "panel" }, head, h("div", { class: "panel-body" }, "Loading…"));
+    const busy = Boolean(state.pageRemoving || state.installRun?.running);
+    return h("div", { class: "panel" }, head,
+        h("table", { class: "grid" },
+            h("thead", {}, h("tr", {}, h("th", {}, "Page"), h("th", {}, "Folder"), h("th", {}, "Comes from"), h("th", {}, ""))),
+            h("tbody", {}, state.cockpitPages.map(page => h("tr", {},
+                h("td", {}, h("div", { class: "name" }, page.labels.join(", "))),
+                h("td", {}, h("div", {}, page.name), h("div", { class: "sub" }, page.path)),
+                h("td", {}, PAGE_SOURCES[page.kind](page)),
+                h("td", { class: "act" }, page.kind === "core"
+                    ? h("span", { class: "sub", title: "Cockpit needs this page" }, "Part of Cockpit")
+                    : button(state.pageRemoving === page.name ? "Removing…" : "Remove", () => void removeCockpitPage(page),
+                        { kind: "danger", disabled: busy })))))),
+        h("div", { class: "panel-body" }, h("p", { class: "help" },
+            "Pages from your Cockpit folder, or added by hand, are moved aside so they can be put back. Pages from an Ubuntu package are removed with apt after showing what it will remove. Cockpit's own pages can't be removed.")));
+}
+
 function installRunPanel() {
     const run = state.installRun;
     if (!run) return null;
@@ -636,11 +713,12 @@ function pluginsPage() {
         const where = latest?.source === "main" ? " (main branch)" : "";
         const latestText = !state.pluginsChecked ? h("span", { class: "sub" }, "Not checked")
             : latest?.error ? h("span", { class: "sub" }, `Check failed: ${latest.error}`)
+            : !latest ? h("span", { class: "sub" }, "Not checked")
             : !p.installed ? h("span", {}, `${latest.tag}${where}`)
             : cmp === null ? h("span", {}, `${latest.tag}${where}`)
             : cmp < 0 ? badge(`Update available: ${latest.tag}${where}`, "warn")
             : cmp === 0 ? badge(`Up to date (${latest.tag})`, "ok") : h("span", {}, `${latest.tag} (installed is newer)`);
-        const detail = state.pluginsChecked && !latest?.error
+        const detail = state.pluginsChecked && latest && !latest.error
             ? h("div", { class: "sub" }, `Release ${latest.release || "none"} · main branch ${latest.main || "unknown"}`) : null;
         let action = null;
         if (canInstall) {
@@ -667,9 +745,10 @@ function pluginsPage() {
             h("td", {}, latestText, detail),
             h("td", { class: "act" }, action));
     };
+    // Installed plugins with a newer version on GitHub (missing ones have their own Install).
     const outdated = list.filter(p => {
         const latest = state.pluginLatest[p.id];
-        return !p.installed || (p.version && latest?.tag && SYS.compareVersions(p.version.replace(/-local$/, ""), latest.tag) < 0);
+        return p.installed && p.version && latest?.tag && SYS.compareVersions(p.version.replace(/-local$/, ""), latest.tag) < 0;
     }).length;
     return [title("Plugins", "Cockpit plugins from this collection: installed versions, and the newest version on GitHub."),
         state.pluginsError ? banner("bad", `Could not list installed plugins: ${state.pluginsError}`) : null,
@@ -677,12 +756,13 @@ function pluginsPage() {
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, "Installed plugins", h("span", { class: "spacer" }),
                 button(state.pluginsBusy ? "Checking…" : "Check for updates", checkPluginReleases, { disabled: state.pluginsBusy || busy }),
-                canInstall ? button(state.pluginsChecked && outdated === 0 ? "Reinstall all" : "Update all", () => runInstallAll(null, "Update all"),
+                canInstall && outdated > 0 ? button(`Update all (${outdated})`, () => runInstallAll(null, "Update all"),
                     { kind: "primary", disabled: state.admin !== true || busy }) : null),
             !state.plugins && !state.pluginsError ? h("div", { class: "panel-body" }, "Loading…")
                 : h("table", { class: "grid" },
                     h("thead", {}, h("tr", {}, h("th", {}, "Plugin"), h("th", {}, "Installed"), h("th", {}, "Latest"), h("th", {}, ""))),
                     h("tbody", {}, list.map(row)))),
+        cockpitPagesPanel(),
         otherPluginsPanel(),
         state.plugins && !canInstall
             ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
@@ -724,6 +804,9 @@ function route() {
     if (state.page === "settings" && state.admin === true && state.data?.version === VERSION) loadWebRedirect();
     if (state.page === "settings") SYS.installation().then(type => { state.installType = type; render(); });
     if (state.page === "plugins" && !state.plugins) void loadPlugins();
+    // Check GitHub for newer versions whenever the Plugins page is opened.
+    if (state.page === "plugins" && !state.pluginsBusy) void checkPluginReleases();
+    if (state.page === "plugins" && state.admin === true) void loadCockpitPages();
 }
 function watchSuperuser() {
     try {
@@ -731,7 +814,10 @@ function watchSuperuser() {
         const update = () => {
             const before = state.admin;
             state.admin = proxy.Current === "init" ? null : proxy.Current !== "none";
-            if (before !== state.admin) refresh();
+            if (before !== state.admin) {
+                refresh();
+                if (state.page === "plugins") state.admin === true ? void loadCockpitPages() : (state.cockpitPages = null);
+            }
         };
         proxy.wait(update); proxy.addEventListener("changed", update);
     } catch (_) { state.admin = false; render() }

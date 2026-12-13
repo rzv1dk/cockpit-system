@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.2.0",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.2.1",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,7 +82,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.2.1"};state.installType="manual";d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.2.2"};state.installType="manual";d.running=null',ctx);
     assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
     vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
@@ -144,6 +144,11 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     const newest=words(page).join(" ");
     for (const expected of ["Update available: v2.3.0 (main branch)","Up to date (v0.1.10)","Release v1.0.1 · main branch v2.3.0","Update all"])
         assert(newest.includes(expected), expected);
+    assert(nodes(page).some(n=>n.tag==="button"&&words(n).join(" ")==="Update all (2)"),"Update all counts the updates");
+    vm.runInContext('state.pluginLatestSaved=state.pluginLatest; state.pluginLatest={}',ctx);
+    assert(!nodes(vm.runInContext("pluginsPage()",ctx)).some(n=>n.tag==="button"&&words(n).some(w=>String(w).startsWith("Update all"))),
+        "no Update all without updates");
+    vm.runInContext('state.pluginLatest=state.pluginLatestSaved',ctx);
     const updateButtons=nodes(page).filter(n=>n.tag==="button"&&words(n).join(" ")==="Update");
     assert.strictEqual(updateButtons.length,2,"Update for Storage Console and Media Manager");
     assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")),"the installer replaces the release-only path");
@@ -157,7 +162,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     page=vm.runInContext("pluginsPage()",ctx);
     assert(words(page).join(" ").includes("Installed or updated: media-manager"),"the installer output is shown: "+JSON.stringify(vm.runInContext("state.installRun",ctx))+words(page).slice(0,12).join("|"));
     assert(words(page).join(" ").includes("Finished: reload Cockpit"));
-    nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update all")).events.click();
+    nodes(page).find(n=>n.tag==="button"&&words(n).some(w=>String(w).startsWith("Update all"))).events.click();
     assert.strictEqual(captured[0],"Update all plugins");
     await captured[3]();
     assert.deepStrictEqual(installs[1],["tester",null]);
@@ -178,7 +183,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("Finished with errors"));
     vm.runInContext('state.installRun=null; state.admin=false',ctx);
     page=vm.runInContext("pluginsPage()",ctx);
-    assert(nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update all")).disabled,"updating needs administrative access");
+    assert(nodes(page).find(n=>n.tag==="button"&&words(n).some(w=>String(w).startsWith("Update all"))).disabled,"updating needs administrative access");
     vm.runInContext('state.plugins.installAll=false; state.admin=true',ctx);
     assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("run the installer once"),"how to get the helper");
     vm.runInContext('state.plugins.installAll=false',ctx);

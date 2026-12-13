@@ -34,6 +34,7 @@ jobs:
           node test-ui.js
           sudo python3 test-updater.py
           sudo python3 test-install-all.py
+          sudo python3 test-pages.py
       - name: Build release archive
         shell: bash
         run: |
