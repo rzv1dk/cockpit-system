@@ -11,6 +11,7 @@
 # --only LIST   only these, comma separated: media-manager,storage-console,cloud-sync,system
 # --skip LIST   all except these
 # --no-deps     don't install packages with apt (Cockpit, Python, ffmpeg and so on)
+# --remove LIST remove these plugins instead (see "Removing" below); settings and data stay
 #
 # Every release download is checked against the SHA-256 checksum published with it.
 # A plugin with no installable release yet is built from its repository's main branch
@@ -19,7 +20,7 @@ set -eu
 
 OWNER="rzv1dk"
 ALL="media-manager storage-console cloud-sync system"
-user="${SUDO_USER:-}" only="" skip="" deps=1
+user="${SUDO_USER:-}" only="" skip="" deps=1 remove=""
 # Test hooks only: read releases from a local folder and install under a prefix.
 RELEASES="${INSTALL_ALL_TEST_RELEASES:-}"
 ROOT="${INSTALL_ALL_TEST_ROOT:-}"
@@ -33,7 +34,8 @@ while [ $# -gt 0 ]; do
         --only) [ $# -ge 2 ] || die "--only needs a list"; only=$2; shift ;;
         --skip) [ $# -ge 2 ] || die "--skip needs a list"; skip=$2; shift ;;
         --no-deps) deps=0 ;;
-        -h|--help) sed -n '2,16p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --remove) [ $# -ge 2 ] || die "--remove needs a list"; remove=$2; shift ;;
+        -h|--help) sed -n '2,/^set -eu$/p' "$0" 2>/dev/null | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
@@ -55,6 +57,10 @@ for name in $ALL; do
     case ",$skip," in *",$name,"*) continue ;; esac
     selected="$selected $name"
 done
+if [ -n "$remove" ]; then
+    [ -z "$only$skip" ] || die "--remove can't be combined with --only or --skip"
+    only=$remove
+fi
 for name in $(printf '%s' "$only,$skip" | tr ',' ' '); do
     case " $ALL " in *" $name "*) ;; *) die "unknown plugin: $name (choose from: $ALL)" ;; esac
 done
@@ -323,8 +329,56 @@ from_source() { # plugin source-folder version
 # True when version $1 is newer than $2.
 newer() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
 
+# ---------- removing ----------
+# Media Manager and Storage Console are removed with their own installers' --uninstall
+# (Media Manager keeps its releases, settings and media). Cloud Sync and System are
+# removed from the account's Cockpit folder by moving them to NAME-backups, so they can
+# be restored; their root helpers, schedules, jobs and logs stay.
+move_aside() { # package-folder-name
+    # shellcheck disable=SC2016  # expanded by the user's shell
+    runuser -u "$user" -- env NAME="$1" BASE="$data_home/cockpit" STAMP="$(date +%Y%m%d-%H%M%S)" sh -eu -c '
+        [ -e "$BASE/$NAME" ] || [ -L "$BASE/$NAME" ] || exit 0
+        mkdir -p "$BASE/$NAME-backups"
+        dest="$BASE/$NAME-backups/$STAMP" n=1
+        while [ -e "$dest" ]; do dest="$BASE/$NAME-backups/$STAMP-$n"; n=$((n + 1)); done
+        mv "$BASE/$NAME" "$dest"
+        echo "  moved $BASE/$NAME to $dest"'
+}
+
+remove_plugin() { # plugin
+    case "$1" in
+        media-manager)
+            src=$(source_tree cockpit-media-manager) || { say "  could not download Media Manager's installer"; return 1; }
+            sh "$src/install.sh" --uninstall --user "$user" || return 1
+            unshadow media-manager ;;
+        storage-console)
+            src=$(source_tree cockpit-storage-console) || { say "  could not download Storage Console's installer"; return 1; }
+            sh "$src/install.sh" --uninstall || return 1
+            unshadow storage-console ;;
+        cloud-sync)
+            move_aside cloud-sync || return 1
+            say "  Cloud Sync's jobs, schedules, credentials and job runner are kept." ;;
+        system)
+            move_aside cockpit-system || return 1
+            say "  System's helper, schedules and logs are kept." ;;
+    esac
+}
+
 # shellcheck disable=SC2016  # expanded by the user's shell
 data_home=$(runuser -u "$user" -- env HOME="$home" sh -c 'printf %s "${XDG_DATA_HOME:-$HOME/.local/share}"')
+if [ -n "$remove" ]; then
+    failed=""
+    for name in $selected; do
+        say ""
+        say "== removing $name"
+        if ( remove_plugin "$name" ); then say "  removed"; else say "  FAILED"; failed="$failed $name"; fi
+    done
+    say ""
+    [ -z "$failed" ] || { say "Failed to remove:$failed"; exit 1; }
+    say "Removed:$selected. Reload Cockpit in your browser to see the change."
+    exit 0
+fi
+
 ok="" failed="" current=""
 for name in $selected; do
     repo="cockpit-$name" id=$(package_id "$name")

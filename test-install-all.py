@@ -62,7 +62,8 @@ def publish(base, release=None, code=None, skip_assets=(), broken=None):
     if code:
         archive(base / "cockpit-media-manager/source.tar.gz", "cockpit-plugins-main", {  # a renamed repository's folder name
             "payload/VERSION": f"{code}\n",
-            "package-release": 'out=$1; mkdir -p "$out"; cat > "$out/install.sh" <<\'X\'\n' + mm_installer(code, "source") + "X\n"})
+            "package-release": 'out=$1; mkdir -p "$out"; cat > "$out/install.sh" <<\'X\'\n' + mm_installer(code, "source") + "X\n",
+            "install.sh": 'echo "media-manager-uninstall $*" >> "$INSTALL_ALL_TEST_RELEASES/installers.log"\n'})
         archive(base / "cockpit-storage-console/source.tar.gz", "cockpit-storage-console-main", {
             "src/manifest.json": "{}", "src/app.js": f'const STORAGE_CONSOLE_VERSION = "{code}";\n', "install.sh": sc_installer(code, "source")})
         archive(base / "cockpit-cloud-sync/source.tar.gz", "cockpit-cloud-sync-main", {
@@ -228,6 +229,23 @@ try:
         user_run = run(base, root, "--user", USER, as_user=USER)
         assert user_run.returncode != 0 and "run it with sudo" in user_run.stderr
 
+        # Removing: Media Manager and Storage Console through their own uninstallers, Cloud Sync
+        # and System moved to backups in the account's folder (restorable); nothing else changes.
+        publish(base, release="4.0.0", code="4.0.0")
+        assert run(base, root, "--user", USER).returncode == 0
+        removed = run(base, root, "--user", USER, "--remove", "media-manager,storage-console,cloud-sync,system")
+        assert removed.returncode == 0, removed.stdout + removed.stderr
+        assert removed.calls == [f"media-manager-uninstall --uninstall --user {USER}", "storage-console-source --uninstall"], removed.calls
+        assert not (data / "cloud-sync").exists() and not (data / "cockpit-system").exists()
+        assert any((b / "VERSION").read_text() == "4.0.0\n" for b in (data / "cloud-sync-backups").iterdir()), "kept as a backup"
+        assert any((data / "cockpit-system-backups").iterdir()) and runner.is_file(), "the System helper stays"
+        assert "Removed: media-manager storage-console cloud-sync system" in removed.stdout
+        again = run(base, root, "--user", USER, "--remove", "cloud-sync")
+        assert again.returncode == 0, "removing something already removed is fine"
+        for args, message in ((["--remove", "nope"], "unknown plugin"), (["--remove", "cloud-sync", "--only", "system"], "can't be combined")):
+            wrong = run(base, root, "--user", USER, *args)
+            assert wrong.returncode != 0 and message in wrong.stderr, (args, wrong.stderr)
+
         # The account's folder is changed with the account's own permissions: a link
         # planted in place of its Cockpit folder can't make root write elsewhere.
         target = Path(folder) / "root-owned"
@@ -240,5 +258,5 @@ try:
 finally:
     subprocess.run(["userdel", "-r", USER], capture_output=True)
 
-print("install-all: release or newer main branch, fallback without release files, no fallback after a bad checksum, "
+print("install-all: removal, release or newer main branch, fallback without release files, no fallback after a bad checksum, "
       "no downgrade, hidden older copies, backups, archive refusal, selection, input and ownership tests passed.")

@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.12";
+const VERSION = "0.1.13";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -490,15 +490,27 @@ async function checkPluginReleases() {
     render();
 }
 
-/* Install or update with install-all.sh, showing its output. only: one plugin, or all. */
-function runInstallAll(only, label) {
+const REMOVE_NOTES = {
+    "media-manager": "Its pages, helpers and background services are removed. Its downloaded releases, settings, saved connections, queues and your media are kept, so installing it again picks up where you left off.",
+    "storage-console": "Its pages are removed (with its package, where it was installed with apt). Users, groups, shares, NFS exports and services are not changed.",
+    "cloud-sync": "It is moved to cloud-sync-backups in your Cockpit folder. Its jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running.",
+    "system": "It is moved to cockpit-system-backups in your Cockpit folder, and this page closes. Its helper, schedules and logs are kept. To get it back, run the installer from the command line.",
+};
+
+/* Install, update or remove with install-all.sh, showing its output. only: one plugin, or all. */
+function runInstallAll(only, label, remove = false) {
     const plugin = only && SYS.PLUGINS.find(p => p.installer === only);
-    modal(only ? `Update ${plugin.name}` : "Update all plugins", [
+    const verb = remove ? "Remove" : label === "Install" ? "Install" : "Update";
+    modal(only ? `${verb} ${plugin.name}` : "Update all plugins", remove ? [
+        h("p", {}, `Remove ${plugin.name} from Cockpit?`),
+        h("p", {}, REMOVE_NOTES[only]),
+    ] : [
         h("p", {}, only ? `Install the newest ${plugin.name} from GitHub?` : "Install or update all four plugins from GitHub?"),
         h("p", {}, "Each plugin's latest release is used, or its main branch when that is newer. Release files are checked against their published checksums; a plugin built from the main branch has none. Settings, jobs, media and logs are kept, and Cockpit's own packages may be installed with apt."),
     ], label, async () => {
         const user = (await cockpit.user()).name;
-        state.installRun = { title: only ? `Updating ${plugin.name}` : "Updating all plugins", output: "", running: true, ok: null };
+        const doing = { Remove: "Removing", Install: "Installing", Update: "Updating" }[verb];
+        state.installRun = { title: only ? `${doing} ${plugin.name}` : "Updating all plugins", output: "", running: true, ok: null };
         render();
         try {
             await SYS.installAll(user, only, chunk => {
@@ -506,7 +518,7 @@ function runInstallAll(only, label) {
                 render();
                 const log = document.getElementById?.("install-log");
                 if (log) log.scrollTop = log.scrollHeight;
-            });
+            }, remove);
             state.installRun.ok = true;
         } catch (e) {
             state.installRun.ok = false;
@@ -631,10 +643,16 @@ function pluginsPage() {
         const detail = state.pluginsChecked && !latest?.error
             ? h("div", { class: "sub" }, `Release ${latest.release || "none"} · main branch ${latest.main || "unknown"}`) : null;
         let action = null;
-        if (canInstall && (!p.installed || cmp === -1))
-            action = button(state.installRun?.running ? "Updating…" : p.installed ? "Update" : "Install", () => runInstallAll(p.installer, p.installed ? "Update" : "Install"),
-                { kind: "primary", disabled: state.admin !== true || busy });
-        else if (!p.installed) action = h("a", { href: `https://github.com/${p.repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, "Get it on GitHub");
+        if (canInstall) {
+            const controls = [];
+            if (!p.installed || cmp === -1)
+                controls.push(button(p.installed ? "Update" : "Install", () => runInstallAll(p.installer, p.installed ? "Update" : "Install"),
+                    { kind: "primary", disabled: state.admin !== true || busy }));
+            if (p.installed)
+                controls.push(button("Remove", () => runInstallAll(p.installer, "Remove", true),
+                    { kind: "danger", disabled: state.admin !== true || busy }));
+            action = h("div", { class: "row-actions" }, ...controls);
+        } else if (!p.installed) action = h("a", { href: `https://github.com/${p.repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, "Get it on GitHub");
         else if (p.id === "disk-usage" && cmp === -1 && latest?.source === "release" && state.plugins.mediaUpdater)
             action = button(state.pluginInstalling === p.id ? "Installing…" : "Install update", () => installMediaManager(latest.tag.slice(1)),
                 { kind: "primary", disabled: state.admin !== true || !!state.pluginInstalling });
@@ -669,7 +687,7 @@ function pluginsPage() {
         state.plugins && !canInstall
             ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
         state.admin !== true && canInstall ? banner("warn", "Turn on administrative access in Cockpit's top bar to install updates.") : null,
-        h("p", { class: "help" }, "Update and Update all run the installer as an administrator: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
+        h("p", { class: "help" }, "Install, Update, Update all and Remove run the installer as an administrator: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Remove keeps settings and data too. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
 }
 
 const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, plugins: pluginsPage, settings: settingsPage };

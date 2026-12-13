@@ -106,12 +106,13 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
         return { tag: `v${found[1]}` };
     }
     /* Run install-all.sh (installed root-owned by itself) for the signed-in account. */
-    function installAll(user, only, onOutput) {
+    function installAll(user, only, onOutput, remove = false) {
         if (!/^[A-Za-z0-9._-]+$/.test(user || "")) throw new Error("Unknown Cockpit account.");
         const argv = [INSTALL_ALL, "--user", user];
+        if (remove && !only) throw new Error("Choose a plugin to remove.");
         if (only) {
             if (!PLUGINS.some(p => p.installer === only)) throw new Error("Unknown plugin.");
-            argv.push("--only", only);
+            argv.push(remove ? "--remove" : "--only", only);
         }
         const process = cockpit.spawn(argv, { superuser: "require", err: "out", environ: ["LC_ALL=C.UTF-8"] });
         process.stream(onOutput);

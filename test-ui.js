@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.1.12",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.1.13",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,7 +82,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.1.13"};state.installType="manual";d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.1.14"};state.installType="manual";d.running=null',ctx);
     assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
     vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
@@ -148,7 +148,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert.strictEqual(updateButtons.length,2,"Update for Storage Console and Media Manager");
     assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")),"the installer replaces the release-only path");
     const installs=[];
-    vm.runInContext('SYS.installAll=async(user,only,out)=>{installRecord(user,only);out("== media-manager\\n");out("Installed or updated: media-manager\\n")}; loadPlugins=async()=>{}; checkPluginReleases=async()=>{};',
+    vm.runInContext('SYS.installAll=async(user,only,out,remove)=>{installRecord(user,only,...(remove?["remove"]:[]));out("== media-manager\\n");out("Installed or updated: media-manager\\n")}; loadPlugins=async()=>{}; checkPluginReleases=async()=>{};',
         Object.assign(ctx,{installRecord:(...a)=>installs.push(a)}));
     updateButtons[1].events.click();
     assert.strictEqual(captured[0],"Update Media Manager");
@@ -161,6 +161,18 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert.strictEqual(captured[0],"Update all plugins");
     await captured[3]();
     assert.deepStrictEqual(installs[1],["tester",null]);
+    // Install for a missing plugin, Remove for installed ones.
+    vm.runInContext('state.installRun=null',ctx);
+    page=vm.runInContext("pluginsPage()",ctx);
+    const removeButtons=nodes(page).filter(n=>n.tag==="button"&&words(n).join(" ")==="Remove");
+    assert.strictEqual(removeButtons.length,3,"Remove for each installed plugin");
+    assert(nodes(page).some(n=>n.tag==="button"&&words(n).join(" ")==="Install"),"Install for Cloud Sync, which is missing");
+    removeButtons[2].events.click();
+    assert.strictEqual(captured[0],"Remove Media Manager");
+    assert(words(captured[1]).join(" ").includes("settings, saved connections, queues and your media are kept"));
+    await captured[3]();
+    assert.deepStrictEqual(installs.at(-1),["tester","media-manager","remove"]);
+    assert.strictEqual(vm.runInContext("state.installRun.title",ctx),"Removing Media Manager");
     vm.runInContext('SYS.installAll=async(user,only,out)=>{out("Failed: cloud-sync\\n");throw new Error("exit 1")}',ctx);
     await captured[3]();
     assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("Finished with errors"));
@@ -214,6 +226,9 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
         assert.strictEqual(streamed,"output");
         assert.throws(()=>main.SYS.installAll("a;b",null,()=>{}),/Unknown Cockpit account/);
         assert.throws(()=>main.SYS.installAll("tester","everything",()=>{}),/Unknown plugin/);
+        await main.SYS.installAll("tester","cloud-sync",()=>{},true);
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-plugins-update","--user","tester","--remove","cloud-sync"]);
+        assert.throws(()=>main.SYS.installAll("tester",null,()=>{},true),/Choose a plugin/);
     }
     console.log("UI package/release display, update confirmation, release gates, system extract, plugin updates and safe Cockpit command tests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});
