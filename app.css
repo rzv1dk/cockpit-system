@@ -355,3 +355,5 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 
 .content a { color: var(--accent-hi); text-decoration: none; }
 .content a:hover { text-decoration: underline; }
+.panel-body .row input[type=text] { flex: 1; min-width: 0; max-width: 520px; }
+table.grid td.act .row { flex-wrap: nowrap; justify-content: flex-end; }

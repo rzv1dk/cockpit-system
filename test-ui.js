@@ -136,6 +136,21 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     vm.runInContext('state.plugins.mediaUpdater=false; state.admin=true',ctx);
     page=vm.runInContext("pluginsPage()",ctx);
     assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")), "no install without the helper");
+    // Other GitHub plugins: added from a URL, saved in browser storage, checked on request.
+    const store={};
+    ctx.localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=String(v)}};
+    store["cockpit-plugins.github-repositories"]=JSON.stringify(["owner/existing","bad repo"]);
+    vm.runInContext('state.otherRepos=null; state.otherLatest={}; SYS.githubLatest=async r=>({tag:"v9.9.9"});',ctx);
+    assert.deepStrictEqual(Array.from(vm.runInContext("otherRepos()",ctx)),["owner/existing"]);
+    for (const [url, message] of [["http://github.com/a/b",/Enter a URL/],["https://example.com/a/b",/Enter a URL/],
+                                   ["not a url",/Enter a URL/],["https://github.com/rzv1dk/cockpit-plugins",/already listed/]]) {
+        vm.runInContext(`state.otherDraft=${JSON.stringify(url)}; addOtherRepo()`,ctx);
+        assert.match(vm.runInContext("state.otherStatus",ctx), message, url);
+    }
+    vm.runInContext('state.otherDraft="https://github.com/Someone/Tool/releases"; addOtherRepo()',ctx);
+    assert.deepStrictEqual(JSON.parse(store["cockpit-plugins.github-repositories"]),["owner/existing","Someone/Tool"]);
+    await vm.runInContext('checkOtherRepo("Someone/Tool")',ctx);
+    assert(words(vm.runInContext("otherPluginsPanel()",ctx)).includes("v9.9.9"));
     {
         const pluginCalls=[];
         const sandbox=vm.createContext({cockpit:{spawn:(a,o)=>{pluginCalls.push([Array.from(a),o]);return Promise.resolve('{"installed":"1.2.0"}')}}});

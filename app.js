@@ -53,6 +53,7 @@ const state = {
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
     plugins: null, pluginsError: "", pluginsBusy: false, pluginLatest: {}, pluginsChecked: false, pluginInstalling: "",
+    otherRepos: null, otherLatest: {}, otherDraft: "", otherStatus: "",
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
     webRedirect: null, webRedirectError: "", webRedirectBusy: false,
     installType: null,
@@ -496,6 +497,74 @@ function installMediaManager(version) {
         }
     });
 }
+/* Other GitHub plugins: repositories the viewer chooses to watch. Saved in this browser
+   under the same key as the Media Manager Plugins page, so both show the same list. */
+const OTHER_REPOS_KEY = "cockpit-plugins.github-repositories";
+const validRepo = value => /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i.test(value) && ![".", ".."].includes(value.split("/")[1]);
+function otherRepos() {
+    if (state.otherRepos === null) {
+        try {
+            const saved = JSON.parse(localStorage.getItem(OTHER_REPOS_KEY) || "[]");
+            state.otherRepos = Array.isArray(saved) ? saved.filter(v => typeof v === "string" && validRepo(v)) : [];
+        } catch { state.otherRepos = [] }
+    }
+    return state.otherRepos;
+}
+function saveOtherRepos(list) {
+    state.otherRepos = list;
+    try { localStorage.setItem(OTHER_REPOS_KEY, JSON.stringify(list)) }
+    catch { state.otherStatus = "This browser could not save the list; it is kept until the page is closed." }
+    render();
+}
+function addOtherRepo() {
+    const hint = "Enter a URL like https://github.com/owner/repository.";
+    try {
+        let url;
+        try { url = new URL(state.otherDraft.trim()) } catch { throw new Error(hint) }
+        const repo = url.pathname.replace(/^\/|\/$/g, "").replace(/\/releases$/i, "").replace(/\.git$/i, "");
+        if (url.origin !== "https://github.com" || url.username || url.password || !validRepo(repo))
+            throw new Error(hint);
+        const known = [...SYS.PLUGINS.map(p => p.repo), ...otherRepos()].map(r => r.toLowerCase());
+        if (known.includes(repo.toLowerCase())) throw new Error("That repository is already listed.");
+        state.otherDraft = "";
+        state.otherStatus = `Added ${repo}.`;
+        saveOtherRepos([...otherRepos(), repo]);
+    } catch (e) {
+        state.otherStatus = e.message;
+        render();
+    }
+}
+async function checkOtherRepo(repo) {
+    state.otherLatest[repo] = { busy: true }; render();
+    try { state.otherLatest[repo] = { tag: (await SYS.githubLatest(repo)).tag } }
+    catch (e) { state.otherLatest[repo] = { error: e.message } }
+    render();
+}
+function otherPluginsPanel() {
+    const repos = otherRepos();
+    const input = h("input", { type: "text", value: state.otherDraft, placeholder: "https://github.com/owner/repository",
+        "aria-label": "GitHub repository URL", oninput: e => { state.otherDraft = e.target.value },
+        onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); addOtherRepo() } } });
+    return h("div", { class: "panel" },
+        h("div", { class: "panel-title" }, "Other GitHub plugins"),
+        h("div", { class: "panel-body" },
+            h("div", { class: "row" }, input, button("Add repository", addOtherRepo)),
+            h("p", { class: "help" }, "Saved in this browser. Check a repository's latest stable release here, and follow its Releases page for installation instructions. Nothing is installed from these repositories."),
+            state.otherStatus ? h("p", { class: "help" }, state.otherStatus) : null),
+        repos.length ? h("table", { class: "grid" },
+            h("thead", {}, h("tr", {}, h("th", {}, "Repository"), h("th", {}, "Latest release"), h("th", {}, ""))),
+            h("tbody", {}, repos.map(repo => {
+                const latest = state.otherLatest[repo];
+                return h("tr", {},
+                    h("td", {}, h("a", { href: `https://github.com/${repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, repo)),
+                    h("td", {}, !latest ? h("span", { class: "sub" }, "Not checked") : latest.busy ? "Checking…"
+                        : latest.error ? h("span", { class: "sub" }, `Check failed: ${latest.error}`) : latest.tag),
+                    h("td", { class: "act" }, h("div", { class: "row tight" },
+                        button("Check release", () => checkOtherRepo(repo), { disabled: !!latest?.busy }),
+                        button("Remove", () => { state.otherStatus = `Removed ${repo}.`; saveOtherRepos(repos.filter(r => r !== repo)) }, { kind: "danger" }))));
+            }))) : null);
+}
+
 function pluginsPage() {
     const list = state.plugins?.plugins || [];
     const jump = path => e => { e.preventDefault(); cockpit.jump(path) };
@@ -533,6 +602,7 @@ function pluginsPage() {
                 : h("table", { class: "grid" },
                     h("thead", {}, h("tr", {}, h("th", {}, "Plugin"), h("th", {}, "Installed"), h("th", {}, "Latest release"), h("th", {}, ""))),
                     h("tbody", {}, list.map(row)))),
+        otherPluginsPanel(),
         state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed) && !state.plugins.mediaUpdater
             ? banner("info", "Media Manager updates need its update helper at /usr/local/sbin/cockpit-media-manager-update. See the Media Manager README for the managed installation layout.") : null,
         state.admin !== true && state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed)

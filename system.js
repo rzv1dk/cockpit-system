@@ -84,7 +84,7 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
         { id: "storage-console", name: "Storage Console", repo: "rzv1dk/cockpit-storage-console", open: "/storage-console/settings" },
         { id: "cloud-sync", name: "Cloud Sync", repo: "rzv1dk/cockpit-cloud-sync", open: "/cloud-sync/settings" },
         { id: "cockpit-system", name: "System", repo: "rzv1dk/cockpit-system", open: "/cockpit-system/settings" },
-        { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings" },
+        { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-plugins", open: "/disk-usage/settings" },
     ];
     const MEDIA_UPDATER = "/usr/local/sbin/cockpit-media-manager-update";
     /* Lists installed Cockpit packages and reads each managed plugin's version. Read-only. */
