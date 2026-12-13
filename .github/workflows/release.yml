@@ -20,6 +20,8 @@ jobs:
           node --check app.js
           node --check system.js
           python3 -m json.tool manifest.json > /dev/null
+          sh -n install-all.sh
+          shellcheck install-all.sh
           python3 -c 'compile(open("cockpit-system-runner").read(), "runner", "exec"); compile(open("updater.py").read(), "updater", "exec")'
           version=$(cat VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -31,6 +33,7 @@ jobs:
           python3 test-runner.py
           node test-ui.js
           sudo python3 test-updater.py
+          sudo python3 test-install-all.py
       - name: Build release archive
         shell: bash
         run: |

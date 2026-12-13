@@ -29,6 +29,18 @@ The Ubuntu release action uses `DistUpgradeViewNonInteractive`, which automatica
 
 Clearing logs deletes only this plugin's completed log files and its history records. It refuses to run while a System plugin operation holds its lock. It does not clear APT, dpkg or other plugins' logs.
 
+## Install or update everything
+
+One command installs or updates all four plugins (Media Manager, Storage Console, Cloud Sync and System) from their latest releases on Debian or Ubuntu. Replace `yourname` with the account you sign in to Cockpit with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user yourname
+```
+
+Run the same command again whenever you want to update: plugins that are already current are left alone. Each download is checked against the SHA-256 checksum published with its release, and a plugin that fails doesn't stop the others. Media Manager and Storage Console are installed with their own installers (system-wide, with their packages and services); Cloud Sync and System are installed for your account, and the previous copy is kept in `~/.local/share/cockpit/NAME-backups` (the newest three). Settings, jobs, media and logs are never touched.
+
+Options go after `--user yourname`: `--only media-manager,cloud-sync` or `--skip storage-console` to choose plugins, and `--no-deps` to skip installing packages with apt. After installing, open Cloud Sync once with administrative access so it can install its job runner.
+
 ## Local installation
 
 Use the in-app GitHub updater only when Cockpit is loading the signed-in user's copy, including a custom `XDG_DATA_HOME`. For a system-wide or custom installation, update the interface and root helper together using the original installation method. Settings links to the release downloads.
@@ -46,6 +58,8 @@ Keep the browser open during a GitHub update. The helper is updated first; if th
 `python3 test-runner.py` and `node test-ui.js` use temporary directories and mocked commands. They do not install packages, modify real cron entries, perform release upgrades, create accounts or write extracts into a real user profile. These tests do not replace real-browser, cross-distribution or real release-upgrade testing.
 
 `python3 test-updater.py` checks release archive validation, checksums, backup and rollback behavior using temporary paths and synthetic data. It must run as root in an isolated test environment to exercise root-owned helper checks; it does not access the real helper.
+
+`sudo python3 test-install-all.py` runs `install-all.sh` against local test releases with a temporary account, including checksum, archive and planted-link refusals. It must run as root in a disposable environment.
 
 `python3 test-release-bundle.py <archive> <SHA256SUMS>` validates a built release using both updater implementations without network access.
 
