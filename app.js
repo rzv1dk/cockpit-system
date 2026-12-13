@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.3";
+const VERSION = "0.2.4";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -603,7 +603,7 @@ function cockpitPagesPanel() {
                 h("td", {}, PAGE_SOURCES[page.kind](page)),
                 h("td", { class: "act" }, page.kind === "core"
                     ? h("div", { class: "core-page", title: `Removing it would mean removing ${page.owner}, which Cockpit needs to run.` },
-                        badge("Built into Cockpit", "info"),
+                        badge("Built-in", "info"),
                         h("div", { class: "sub" }, "Can't be removed separately"))
                     : button(state.pageRemoving === page.name ? "Removing…" : "Remove", () => void removeCockpitPage(page),
                         { kind: "danger", disabled: busy })))))),
