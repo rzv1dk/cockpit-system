@@ -143,7 +143,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     vm.runInContext('state.otherRepos=null; state.otherLatest={}; SYS.githubLatest=async r=>({tag:"v9.9.9"});',ctx);
     assert.deepStrictEqual(Array.from(vm.runInContext("otherRepos()",ctx)),["owner/existing"]);
     for (const [url, message] of [["http://github.com/a/b",/Enter a URL/],["https://example.com/a/b",/Enter a URL/],
-                                   ["not a url",/Enter a URL/],["https://github.com/rzv1dk/cockpit-plugins",/already listed/]]) {
+                                   ["not a url",/Enter a URL/],["https://github.com/rzv1dk/cockpit-media-manager",/already listed/]]) {
         vm.runInContext(`state.otherDraft=${JSON.stringify(url)}; addOtherRepo()`,ctx);
         assert.match(vm.runInContext("state.otherStatus",ctx), message, url);
     }
