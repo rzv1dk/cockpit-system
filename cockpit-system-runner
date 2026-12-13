@@ -29,7 +29,7 @@ RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 OTHER_PATCHER = Path("/etc/cockpit-system/other-patcher.json")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 WEB_UNIT = "cockpit-system-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
 WEB_TABLE = "cockpit_system_web"
@@ -964,7 +964,7 @@ COCKPIT_SYSTEM_DIRS = (Path("/usr/local/share/cockpit"), Path("/usr/share/cockpi
 COCKPIT_CORE = {"cockpit", "cockpit-bridge", "cockpit-ws", "cockpit-system"}
 # This collection's plugins: removed with install-all.sh, which also handles their services.
 COLLECTION = {"storage-console": "storage-console", "cloud-sync": "cloud-sync", "cockpit-system": "system",
-              "disk-usage": "media-manager", "cockpit-plugins": "media-manager"}
+              "disk-usage": "media-manager", "cockpit-plugins": "media-manager", "tailscale": "tailscale"}
 PAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 OVERRIDES = Path("/etc/cockpit")
 OVERRIDE_BACKUPS = STATE / "page-overrides"

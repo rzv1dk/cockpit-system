@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install or update all four Cockpit plugins from their latest GitHub releases:
-# Media Manager, Storage Console, Cloud Sync and System. Running it again updates
+# Install or update the Cockpit plugins from their latest GitHub releases:
+# Media Manager, Storage Console, Cloud Sync, System and Tailscale. Running it again updates
 # whatever is out of date; settings, jobs, media and logs are never touched.
 #
 #   curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user NAME
@@ -8,7 +8,7 @@
 # --user NAME   the Cockpit account you sign in with (default: the sudo user). Cloud Sync
 #               and System are installed for this account; Media Manager's background
 #               services run as it.
-# --only LIST   only these, comma separated: media-manager,storage-console,cloud-sync,system
+# --only LIST   only these, comma separated: media-manager,storage-console,cloud-sync,system,tailscale
 # --skip LIST   all except these
 # --no-deps     don't install packages with apt (Cockpit, Python, ffmpeg and so on)
 # --remove LIST remove these plugins instead (see "Removing" below); settings and data stay
@@ -20,7 +20,7 @@
 set -eu
 
 OWNER="rzv1dk"
-ALL="media-manager storage-console cloud-sync system"
+ALL="media-manager storage-console cloud-sync system tailscale"
 user="${SUDO_USER:-}" only="" skip="" deps=1 remove=""
 # Test hooks only: read releases from a local folder and install under a prefix.
 RELEASES="${INSTALL_ALL_TEST_RELEASES:-}"
@@ -52,18 +52,19 @@ home=$(printf '%s' "$entry" | cut -d: -f6)
 [ -d "$home" ] || die "$user has no home folder ($home)"
 case "$home" in /*) ;; *) die "unexpected home folder for $user: $home" ;; esac
 
-selected=""
-for name in $ALL; do
-    if [ -n "$only" ]; then case ",$only," in *",$name,"*) ;; *) continue ;; esac; fi
-    case ",$skip," in *",$name,"*) continue ;; esac
-    selected="$selected $name"
-done
+# --remove names exactly what to remove; it is checked before anything is selected.
 if [ -n "$remove" ]; then
     [ -z "$only$skip" ] || die "--remove can't be combined with --only or --skip"
     only=$remove
 fi
 for name in $(printf '%s' "$only,$skip" | tr ',' ' '); do
     case " $ALL " in *" $name "*) ;; *) die "unknown plugin: $name (choose from: $ALL)" ;; esac
+done
+selected=""
+for name in $ALL; do
+    if [ -n "$only" ]; then case ",$only," in *",$name,"*) ;; *) continue ;; esac; fi
+    case ",$skip," in *",$name,"*) continue ;; esac
+    selected="$selected $name"
 done
 [ -n "$selected" ] || die "nothing selected"
 
@@ -175,6 +176,12 @@ do_system() {
     tag=$1
     per_user_archive cockpit-system "$tag" "cockpit-system-$tag.tar.gz" cockpit-system || return
     finish_system "$TMP/cockpit-system/x/cockpit-system"
+}
+
+do_tailscale() {
+    tag=$1
+    per_user_archive cockpit-tailscale "$tag" "cockpit-tailscale-$tag.tar.gz" cockpit-tailscale || return
+    user_install "$TMP/cockpit-tailscale/x/cockpit-tailscale" tailscale
 }
 
 finish_system() {
@@ -324,6 +331,9 @@ from_source() { # plugin source-folder version
         system)
             stage_files "$2" "$TMP/system-stage" app.js system.js app.css index.html manifest.json README.md VERSION updater.py cockpit-system-runner || return 1
             finish_system "$TMP/system-stage" ;;
+        tailscale)
+            stage_files "$2" "$TMP/tailscale-stage" app.js ts.js app.css index.html manifest.json README.md VERSION LICENSE || return 1
+            user_install "$TMP/tailscale-stage" tailscale ;;
     esac
 }
 
@@ -374,6 +384,10 @@ remove_plugin() { # plugin
             delete_from_account cloud-sync || return 1
             forget_override cloud-sync
             say "  Cloud Sync's jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running." ;;
+        tailscale)
+            delete_from_account tailscale || return 1
+            forget_override tailscale
+            say "  Tailscale itself keeps running, with its login and settings unchanged." ;;
         system)
             delete_from_account cockpit-system || return 1
             for path in "$ROOT/usr/local/sbin/cockpit-system-runner" "$ROOT/etc/cron.d/cockpit-system"; do
@@ -433,6 +447,7 @@ run_all() {
             storage-console) step=do_storage_console ;;
             cloud-sync) step=do_cloud_sync ;;
             system) step=do_system ;;
+        tailscale) step=do_tailscale ;;
         esac
         status=2
         if [ "$use" = release ]; then

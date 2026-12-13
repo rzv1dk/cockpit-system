@@ -91,6 +91,8 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
           versionFile: "VERSION", installer: "system" },
         { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings",
           versionFile: "payload/VERSION", installer: "media-manager" },
+        { id: "tailscale", name: "Tailscale", repo: "rzv1dk/cockpit-tailscale", open: "/tailscale/settings",
+          versionFile: "VERSION", installer: "tailscale" },
     ];
     const INSTALL_ALL = "/usr/local/sbin/cockpit-plugins-update";
     const accountName = user => {

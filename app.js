@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.5";
+const VERSION = "0.2.6";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -495,6 +495,7 @@ const REMOVE_NOTES = {
     "media-manager": "Its pages, helpers, background services and downloaded releases are deleted. Its settings, saved connections, queues and your media are kept, so installing it again picks up where you left off.",
     "storage-console": "Its pages are deleted (with its package, where it was installed with apt). Users, groups, shares, NFS exports and services are not changed.",
     "cloud-sync": "Its pages and their update backups are deleted. Its jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running.",
+    "tailscale": "Its pages are deleted. Tailscale itself keeps running, with its login and settings unchanged.",
     "system": "Its pages, helper and daily update schedule are deleted, and this page closes. Its logs and settings are kept. To get it back, run the installer from the command line.",
 };
 
@@ -506,7 +507,7 @@ function runInstallAll(only, label, remove = false) {
         h("p", {}, `Remove ${plugin.name} from Cockpit?`),
         h("p", {}, REMOVE_NOTES[only]),
     ] : [
-        h("p", {}, only ? `Install the newest ${plugin.name} from GitHub?` : "Install or update all four plugins from GitHub?"),
+        h("p", {}, only ? `Install the newest ${plugin.name} from GitHub?` : "Install or update every plugin from GitHub?"),
         h("p", {}, "Each plugin's latest release is used, or its main branch when that is newer. Release files are checked against their published checksums; a plugin built from the main branch has none. Settings, jobs, media and logs are kept, and Cockpit's own packages may be installed with apt."),
     ], label, async () => {
         const user = (await cockpit.user()).name;

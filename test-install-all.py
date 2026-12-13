@@ -20,7 +20,7 @@ here = Path(__file__).resolve().parent
 script = here / "install-all.sh"
 assert os.geteuid() == 0, "run as root, in a disposable environment"
 USER = "ia-test-user"
-REPOS = ("cockpit-media-manager", "cockpit-storage-console", "cockpit-cloud-sync", "cockpit-system")
+REPOS = ("cockpit-media-manager", "cockpit-storage-console", "cockpit-cloud-sync", "cockpit-system", "cockpit-tailscale")
 
 
 def archive(path, top, files, extra=None):
@@ -73,6 +73,8 @@ def publish(base, release=None, code=None, skip_assets=(), broken=None):
         archive(base / "cockpit-system/source.tar.gz", "cockpit-system-main", {
             "manifest.json": "{}", "VERSION": f"{code}\n", "app.js": "//", "updater.py": "#",
             "cockpit-system-runner": "#!/usr/bin/python3\n", "test-runner.py": "#", "install-all.sh": f"#!/bin/sh\n# main {code}\n"})
+        archive(base / "cockpit-tailscale/source.tar.gz", "cockpit-tailscale-main", {
+            "manifest.json": "{}", "VERSION": f"{code}\n", "app.js": "//", "ts.js": "//", "tests/x.js": "//"})
     if release:
         tag = f"v{release}"
         for repo in REPOS:
@@ -91,6 +93,10 @@ def publish(base, release=None, code=None, skip_assets=(), broken=None):
         archive(sy / f"cockpit-system-{tag}.tar.gz", "cockpit-system",
                 {"manifest.json": "{}", "VERSION": f"{release}\n", "app.js": "//", "cockpit-system-runner": "#!/usr/bin/python3\n"})
         sums(sy, f"cockpit-system-{tag}.tar.gz")
+        ts = base / "cockpit-tailscale"
+        archive(ts / f"cockpit-tailscale-{tag}.tar.gz", "cockpit-tailscale",
+                {"manifest.json": "{}", "VERSION": f"{release}\n", "app.js": "//", "ts.js": "//"})
+        sums(ts, f"cockpit-tailscale-{tag}.tar.gz")
         for repo in skip_assets:
             for asset in (base / repo).iterdir():
                 if asset.name not in ("latest", "source.tar.gz"):
@@ -136,7 +142,7 @@ try:
         root.mkdir()
         os.chmod(folder, 0o755)
         runner = root / "usr/local/sbin/cockpit-system-runner"
-        everything = {"media-manager", "storage-console", "cloud-sync", "system"}
+        everything = {"media-manager", "storage-console", "cloud-sync", "system", "tailscale"}
 
         # Fresh install from releases, with the main branch at the same version.
         publish(base, release="1.0.0", code="1.0.0")
@@ -157,16 +163,17 @@ try:
 
         # Running again changes nothing.
         again = run(base, root, "--user", USER)
-        assert again.returncode == 0 and again.calls == [] and again.stdout.count("already up to date") == 4, again.stdout
+        assert again.returncode == 0 and again.calls == [] and again.stdout.count("already up to date") == 5, again.stdout
 
         # The main branch is newer than the latest release: the newer code is installed.
         publish(base, release="1.0.0", code="1.1.0")
         newer = run(base, root, "--user", USER)
         assert newer.returncode == 0, newer.stdout + newer.stderr
-        assert newer.stdout.count("installing 1.1.0 from the main branch") == 4, newer.stdout
+        assert newer.stdout.count("installing 1.1.0 from the main branch") == 5, newer.stdout
         assert loads(newer) == dict.fromkeys(everything, "1.1.0"), newer.stdout
         assert newer.calls[0].startswith(f"media-manager-source --user {USER} --from ") and newer.calls[1] == "storage-console-source "
         assert not (data / "cloud-sync/tests").exists() and not (data / "cockpit-system/test-runner.py").exists(), "only plugin files"
+        assert (data / "tailscale/ts.js").exists() and not (data / "tailscale/tests").exists()
         # The installer keeps a root-owned copy of itself for System's Update all button.
         helper = root / "usr/local/sbin/cockpit-plugins-update"
         assert helper.read_text() == "#!/bin/sh\n# main 1.1.0\n" and helper.stat().st_mode & 0o777 == 0o755
@@ -259,19 +266,26 @@ try:
         (root / "etc/cockpit").mkdir(parents=True, exist_ok=True)
         (root / "etc/cockpit/cloud-sync.override.json").write_text('{"conditions": [{"path-exists": "/nonexistent/disabled-by-cockpit-system"}]}')
         (root / "etc/cockpit/storage-console.override.json").write_text('{"menu": {"index": {"order": 5}}}')
-        removed = run(base, root, "--user", USER, "--remove", "media-manager,storage-console,cloud-sync,system")
+        # Removing one plugin touches nothing else.
+        one = run(base, root, "--user", USER, "--remove", "tailscale")
+        assert one.returncode == 0 and one.calls == [], one.stdout + str(one.calls)
+        assert "== removing tailscale" in one.stdout and one.stdout.count("== removing") == 1, one.stdout
+        assert not (data / "tailscale").exists() and (data / "cloud-sync").exists() and (data / "cockpit-system").exists() and runner.exists()
+        assert run(base, root, "--user", USER, "--only", "tailscale").returncode == 0
+        removed = run(base, root, "--user", USER, "--remove", "media-manager,storage-console,cloud-sync,system,tailscale")
         assert removed.returncode == 0, removed.stdout + removed.stderr
         assert removed.calls == [f"media-manager-uninstall --uninstall --user {USER}", "storage-console-source --uninstall"], removed.calls
         # Remove deletes: the plugins' files and their update backups, System's helper and schedule,
         # Media Manager's releases and update helper. Settings and data are other files and stay.
         for gone in (data / "cloud-sync", data / "cloud-sync-backups", data / "cockpit-system", data / "cockpit-system-backups",
+                     data / "tailscale",
                      runner, root / "opt/cockpit-media-manager"):
             assert not gone.exists() and not gone.is_symlink(), f"{gone} was not deleted"
         assert any((root / "var/log/cockpit-system").glob("*.log")), "logs are kept"
         assert not (root / "etc/cockpit/cloud-sync.override.json").exists()
         assert (root / "etc/cockpit/storage-console.override.json").exists(), "the administrator's own override stays"
-        assert "Removed: media-manager storage-console cloud-sync system" in removed.stdout
-        assert any(record["action"] == "Plugins: remove media-manager, storage-console, cloud-sync, system"
+        assert "Removed: media-manager storage-console cloud-sync system tailscale" in removed.stdout
+        assert any(record["action"] == "Plugins: remove media-manager, storage-console, cloud-sync, system, tailscale"
                    for record, _ in run_logs(root).values())
         again = run(base, root, "--user", USER, "--remove", "cloud-sync")
         assert again.returncode == 0, "removing something already removed is fine"
