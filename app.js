@@ -611,6 +611,8 @@ function pluginsPage() {
 }
 
 const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, plugins: pluginsPage, settings: settingsPage };
+/* Overview stands alone at the top, as in Storage Console and Cloud Sync. */
+const NAV = [[null, ["overview"]], ["Updates", ["updates", "release", "schedule", "logs"]], ["System", ["plugins", "settings"]]];
 const labels = { overview: "Overview", updates: "Package Updates", release: "Release Upgrade", schedule: "Automatic Updates", logs: "Logs", plugins: "Plugins", settings: "Settings" };
 function render() {
     const root = document.getElementById("app");
@@ -629,9 +631,10 @@ function render() {
                 : state.admin ? h("span", { class: "chip" }, icon("shield"), "Administrator") : null,
             iconBtn("refresh", "Reload", refresh)),
         h("div", { class: "main" },
-            h("nav", { class: "sidebar" }, h("div", { class: "sec" }, "System"), Object.entries(labels).map(([id, text]) =>
-                h("a", { class: state.page === id ? "active" : "", href: `#/${id}`, onclick: e => { e.preventDefault(); cockpit.location.go([id]) } },
-                    icon(id), h("span", {}, text)))),
+            h("nav", { class: "sidebar" }, NAV.map(([section, ids]) => [
+                section ? h("div", { class: "sec" }, section) : null,
+                ids.map(id => h("a", { class: state.page === id ? "active" : "", href: `#/${id}`,
+                    onclick: e => { e.preventDefault(); cockpit.location.go([id]) } }, icon(id), h("span", {}, labels[id])))])),
             h("main", { class: "content" }, body)));
 }
 function route() {
