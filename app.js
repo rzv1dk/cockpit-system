@@ -18,6 +18,28 @@ function h(tag, attrs, ...children) {
     }
     return el;
 }
+const ICONS = {
+    logo: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M8 10l3 3 5-6"/>',
+    overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    updates: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    release: '<path d="M12 20V8M6 14l6-6 6 6M5 4h14"/>',
+    schedule: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    logs: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+};
+function icon(name) {
+    const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    s.setAttribute("viewBox", "0 0 24 24");
+    s.setAttribute("class", "ic");
+    s.setAttribute("aria-hidden", "true");
+    s.innerHTML = ICONS[name]; // constant strings only
+    return s;
+}
+const iconBtn = (name, label, action) =>
+    h("button", { class: "btn iconbtn", type: "button", title: label, "aria-label": label, onclick: action }, icon(name));
 const button = (label, action, opts = {}) => h("button", {
     class: `btn ${opts.kind || ""}`, type: "button", onclick: action, disabled: opts.disabled,
 }, label);
@@ -450,11 +472,17 @@ function render() {
     else if (!state.data) body = [title("System", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
     else body = [state.error ? banner("bad", state.error) : null, (pages[state.page] || overview)(state.data)];
     root.replaceChildren(
-        h("header", { class: "topbar" }, h("div", { class: "brand" }, h("span", { class: "logo" }, "S"), "System", h("span", { class: "chip" }, VERSION_LABEL)),
-            h("span", { class: "spacer" }), button("Refresh", refresh)),
+        h("header", { class: "topbar" }, h("div", { class: "brand", title: `System ${VERSION_LABEL}` },
+            h("span", { class: "logo" }, icon("logo")), "System", h("span", { class: "sub" }, `v${VERSION_LABEL}`)),
+            h("span", { class: "spacer" }),
+            state.admin === false
+                ? h("span", { class: "chip warn", title: "Turn on administrative access in Cockpit's top bar" }, icon("lock"), "Limited access")
+                : state.admin ? h("span", { class: "chip" }, icon("shield"), "Administrator") : null,
+            iconBtn("refresh", "Reload", refresh)),
         h("div", { class: "main" },
             h("nav", { class: "sidebar" }, h("div", { class: "sec" }, "System"), Object.entries(labels).map(([id, text]) =>
-                h("a", { class: state.page === id ? "active" : "", href: `#/${id}`, onclick: e => { e.preventDefault(); cockpit.location.go([id]) } }, text))),
+                h("a", { class: state.page === id ? "active" : "", href: `#/${id}`, onclick: e => { e.preventDefault(); cockpit.location.go([id]) } },
+                    icon(id), h("span", {}, text)))),
             h("main", { class: "content" }, body)));
 }
 function route() {
