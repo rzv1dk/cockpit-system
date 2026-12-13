@@ -35,6 +35,26 @@ def archive(path, top, files, extra=None):
             extra(tar)
 
 
+def source(base, version, log):
+    """Stand-in main-branch archives, as GitHub serves them (one top folder)."""
+    files = {
+        "cockpit-media-manager": {
+            "payload/VERSION": f"{version}\n",
+            "package-release": ('out=$1; mkdir -p "$out"\n'
+                                f'printf \'echo "media-manager-source $*" >> {log}\\nmkdir -p "$INSTALL_ALL_TEST_ROOT/opt/cockpit-media-manager/current"\\n'
+                                f'echo {version} > "$INSTALL_ALL_TEST_ROOT/opt/cockpit-media-manager/current/VERSION"\\n\' > "$out/install.sh"\n'),
+        },
+        "cockpit-storage-console": {"src/manifest.json": "{}", "install.sh": f'echo "storage-console-source $*" >> {log}\n'},
+        "cockpit-cloud-sync": {"manifest.json": "{}", "VERSION": f"{version}\n", "app.js": "//", "cloud-sync-run": "#!/bin/bash\n",
+                               "tests/not-installed.js": "//"},
+        "cockpit-system": {"manifest.json": "{}", "VERSION": f"{version}\n", "app.js": "//", "updater.py": "#",
+                           "cockpit-system-runner": "#!/usr/bin/python3\n", "test-runner.py": "#"},
+    }
+    for repo, content in files.items():
+        (base / repo).mkdir(parents=True, exist_ok=True)
+        archive(base / repo / "source.tar.gz", f"{repo}-main", {k: v.encode() for k, v in content.items()})
+
+
 def release(base, version, cloud=b"", broken=None):
     tag = f"v{version}"
     for repo in ("cockpit-media-manager", "cockpit-storage-console", "cockpit-cloud-sync", "cockpit-system"):
@@ -43,6 +63,7 @@ def release(base, version, cloud=b"", broken=None):
         d.mkdir(parents=True)
         (d / "latest").write_text(tag + "\n")
     log = base / "installers.log"
+    source(base, "9.9.9", log)
     mm = base / "cockpit-media-manager"
     (mm / "install.sh").write_text(f'echo "media-manager $*" >> {log}\nmkdir -p "$INSTALL_ALL_TEST_ROOT/opt/cockpit-media-manager/current"\n'
                                    f'echo {version} > "$INSTALL_ALL_TEST_ROOT/opt/cockpit-media-manager/current/VERSION"\n')
@@ -112,6 +133,7 @@ try:
         tampered.write_bytes(tampered.read_bytes() + b"x")
         bad = run(base, root, "--user", USER)
         assert bad.returncode == 1 and "checksum check failed" in bad.stdout and "Failed: cloud-sync" in bad.stdout, bad.stdout
+        assert "main branch" not in bad.stdout, "a failed checksum must not fall back to the source"
         assert (data / "cloud-sync/VERSION").read_text() == "1.4.0\n", "the installed copy is untouched"
         assert (data / "cockpit-system/VERSION").read_text() == "2.0.0\n"
 
@@ -145,6 +167,32 @@ try:
             assert wrong.returncode != 0 and message in wrong.stderr, (args, wrong.stderr)
         user_run = run(base, root, "--user", USER, as_user=USER)
         assert user_run.returncode != 0 and "run it with sudo" in user_run.stderr
+
+        # No releases at all: everything is built from the main branch.
+        for repo in base.iterdir():
+            if repo.is_dir():
+                (repo / "latest").unlink(missing_ok=True)
+        log.unlink(missing_ok=True)
+        fresh = run(base, root, "--user", USER)
+        assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+        assert fresh.stdout.count("from the main branch") == 4, fresh.stdout
+        calls = log.read_text().splitlines()
+        assert len(calls) == 2 and calls[0].startswith(f"media-manager-source --user {USER} --from ") and calls[1] == "storage-console-source ", calls
+        assert (data / "cloud-sync/VERSION").read_text() == "9.9.9\n" and (data / "cockpit-system/VERSION").read_text() == "9.9.9\n"
+        assert not (data / "cloud-sync/tests").exists() and not (data / "cockpit-system/test-runner.py").exists(), "only plugin files"
+        assert not (data / "cockpit-system/cockpit-system-runner").exists() and runner.is_file()
+        rerun = run(base, root, "--user", USER, "--skip", "storage-console")
+        assert rerun.returncode == 0 and "Already up to date: media-manager cloud-sync system" in rerun.stdout, rerun.stdout
+
+        # A release with no files attached falls back too; an older release never downgrades.
+        release(base, "1.0.0")
+        (base / "cockpit-cloud-sync/cockpit-cloud-sync-v1.0.0.tar.gz").unlink()
+        (data / "cloud-sync").rename(data / "cloud-sync-moved")
+        empty = run(base, root, "--user", USER, "--only", "cloud-sync,system")
+        assert empty.returncode == 0, empty.stdout
+        assert "9.9.9 is newer than the latest release (1.0.0)" in empty.stdout, empty.stdout
+        assert "installing 1.0.0" in empty.stdout and "installing 9.9.9 from the main branch" in empty.stdout, empty.stdout
+        assert (data / "cloud-sync/VERSION").read_text() == "9.9.9\n"
 
         # The user's own folder is used through the user's permissions: a link planted in
         # place of the plugins folder can't make root write elsewhere.
