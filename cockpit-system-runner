@@ -29,7 +29,7 @@ RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
 OTHER_PATCHER = Path("/etc/cockpit-system/other-patcher.json")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 WEB_UNIT = "cockpit-system-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
 WEB_TABLE = "cockpit_system_web"
@@ -966,7 +966,12 @@ COCKPIT_CORE = {"cockpit", "cockpit-bridge", "cockpit-ws", "cockpit-system"}
 COLLECTION = {"storage-console": "storage-console", "cloud-sync": "cloud-sync", "cockpit-system": "system",
               "disk-usage": "media-manager", "cockpit-plugins": "media-manager"}
 PAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-REMOVED_PAGES = STATE / "removed-pages"
+OVERRIDES = Path("/etc/cockpit")
+OVERRIDE_BACKUPS = STATE / "page-overrides"
+# A condition that is never met: Cockpit (286 and newer) then doesn't load the page at all.
+DISABLED = {"path-exists": "/nonexistent/disabled-by-cockpit-system"}
+# Pages that can't be disabled: Cockpit's start page, and System, where pages are enabled again.
+KEEP_ENABLED = {"systemd", "shell", "static", "base1", "cockpit-system"}
 
 
 def cockpit_account(user):
@@ -1050,7 +1055,69 @@ def describe_page(where, folder):
     else:
         kind = "account" if where == "account" else "files"
     return {"name": folder.name, "labels": labels, "path": str(folder), "where": where, "owner": owner,
-            "kind": kind, "installer": COLLECTION.get(folder.name)}
+            "kind": kind, "installer": COLLECTION.get(folder.name), "disabled": page_disabled(folder.name),
+            "canDisable": folder.name not in KEEP_ENABLED}
+
+
+def override_path(name):
+    return OVERRIDES / f"{name}.override.json"
+
+
+def page_disabled(name):
+    try:
+        override = json.loads(override_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(override, dict) and DISABLED in (override.get("conditions") or [])
+
+
+def set_page_enabled(user, name, enabled):
+    """Disable a page with a Cockpit override file (/etc/cockpit/NAME.override.json, applies to
+    every account); enabling removes it again, or restores the override that was there before."""
+    found = find_page(user, name)
+    if not found:
+        raise RuntimeError(f"There is no Cockpit page called {name}.")
+    page = describe_page(*found[::2])
+    if not page:
+        raise RuntimeError(f"{name} has no menu entry.")
+    path, backup = override_path(name), OVERRIDE_BACKUPS / f"{name}.override.json"
+    if enabled:
+        if not page["disabled"]:
+            return {**page, "disabled": False}
+        if backup.is_file() and not backup.is_symlink():
+            shutil.copyfile(backup, path)
+            os.chmod(path, 0o644)
+            backup.unlink()
+        else:
+            path.unlink(missing_ok=True)
+        return {**page, "disabled": False}
+    if not page["canDisable"]:
+        raise RuntimeError(f"{', '.join(page['labels'])} can't be disabled: Cockpit or this page needs it.")
+    if page["disabled"]:
+        return page
+    current = {}
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"{path} is not a regular file.")
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise RuntimeError(f"{path} isn't valid JSON; fix or remove it first.") from None
+        if not isinstance(current, dict):
+            raise RuntimeError(f"{path} isn't a JSON object; fix or remove it first.")
+        OVERRIDE_BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.copyfile(path, backup)
+    manifest = page_manifest(found[2]) or {}
+    override = dict(current)
+    # Hide every menu, tool and dashboard entry (older Cockpit), and never load it (Cockpit 286+).
+    for section in ("menu", "tools", "dashboard"):
+        if isinstance(manifest.get(section), dict):
+            override[section] = {key: None for key in manifest[section]}
+    override["conditions"] = [*(c for c in (current.get("conditions") or []) if c != DISABLED), DISABLED]
+    OVERRIDES.mkdir(parents=True, exist_ok=True)
+    write_json(path, override)
+    os.chmod(path, 0o644)
+    return {**page, "disabled": True}
 
 
 def cockpit_pages(user):
@@ -1101,30 +1168,36 @@ def remove_page(user, name, dry_run):
                              env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"})
         if out.returncode != 0:
             raise RuntimeError(f"apt could not remove {page['owner']}: {out.stderr.strip()[-300:]}")
+        forget_override(name)
         return {**page, "packages": packages, "removed": True}
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     if page["kind"] == "account":
-        target = base / f"{name}-backups" / stamp
         if dry_run:
-            return {**page, "moveTo": str(target)}
-        # Moved by the account itself, so a planted link can't make root write elsewhere.
-        moved = subprocess.run(["runuser", "-u", user, "--", "sh", "-eu", "-c",
-                                'mkdir -p "$1"; d="$1/$2"; n=1; while [ -e "$d" ]; do d="$1/$2-$n"; n=$((n+1)); done; mv "$3" "$d"; printf %s "$d"',
-                                "sh", str(base / f"{name}-backups"), stamp, str(folder)],
-                               capture_output=True, text=True, timeout=60)
-        if moved.returncode != 0:
-            raise RuntimeError(f"Could not move {folder}: {moved.stderr.strip()[-300:]}")
-        return {**page, "moveTo": moved.stdout, "removed": True}
-    target = REMOVED_PAGES / f"{name}-{stamp}"
-    if dry_run:
-        return {**page, "moveTo": str(target)}
-    REMOVED_PAGES.mkdir(parents=True, exist_ok=True, mode=0o700)
-    n = 1
-    while target.exists():
-        target = REMOVED_PAGES / f"{name}-{stamp}-{n}"
-        n += 1
-    shutil.move(str(folder), str(target))
-    return {**page, "moveTo": str(target), "removed": True}
+            return {**page, "delete": str(folder)}
+        # Deleted by the account itself, so a planted link can't make root delete elsewhere.
+        deleted = subprocess.run(["runuser", "-u", user, "--", "rm", "-rf", "--", str(folder)],
+                                 capture_output=True, text=True, timeout=120)
+        if deleted.returncode != 0 or folder.exists():
+            raise RuntimeError(f"Could not delete {folder}: {deleted.stderr.strip()[-300:]}")
+    else:
+        if dry_run:
+            return {**page, "delete": str(folder)}
+        if folder.is_symlink():
+            folder.unlink()
+        else:
+            shutil.rmtree(folder)
+    forget_override(name)
+    return {**page, "removed": True}
+
+
+def forget_override(name):
+    """A removed page no longer needs System's disable override."""
+    if page_disabled(name):
+        backup = OVERRIDE_BACKUPS / f"{name}.override.json"
+        if backup.is_file() and not backup.is_symlink():
+            shutil.copyfile(backup, override_path(name))
+            backup.unlink()
+        else:
+            override_path(name).unlink(missing_ok=True)
 
 
 def main(args):
@@ -1150,6 +1223,8 @@ def main(args):
         print(read_log(args[1]))
     elif len(args) == 2 and args[0] == "pages":
         print(json.dumps(cockpit_pages(args[1])))
+    elif len(args) == 3 and args[0] in ("disable-page", "enable-page"):
+        print(json.dumps(set_page_enabled(args[1], args[2], args[0] == "enable-page")))
     elif len(args) in (3, 4) and args[0] == "remove-page" and args[3:] in ([], ["--dry-run"]):
         print(json.dumps(remove_page(args[1], args[2], args[3:] == ["--dry-run"])))
     elif args == ["clear"]:

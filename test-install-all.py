@@ -255,12 +255,21 @@ try:
         # and System moved to backups in the account's folder (restorable); nothing else changes.
         publish(base, release="4.0.0", code="4.0.0")
         assert run(base, root, "--user", USER).returncode == 0
+        # A Disable override left by System is cleared with the plugin; an unrelated override stays.
+        (root / "etc/cockpit").mkdir(parents=True, exist_ok=True)
+        (root / "etc/cockpit/cloud-sync.override.json").write_text('{"conditions": [{"path-exists": "/nonexistent/disabled-by-cockpit-system"}]}')
+        (root / "etc/cockpit/storage-console.override.json").write_text('{"menu": {"index": {"order": 5}}}')
         removed = run(base, root, "--user", USER, "--remove", "media-manager,storage-console,cloud-sync,system")
         assert removed.returncode == 0, removed.stdout + removed.stderr
         assert removed.calls == [f"media-manager-uninstall --uninstall --user {USER}", "storage-console-source --uninstall"], removed.calls
-        assert not (data / "cloud-sync").exists() and not (data / "cockpit-system").exists()
-        assert any((b / "VERSION").read_text() == "4.0.0\n" for b in (data / "cloud-sync-backups").iterdir()), "kept as a backup"
-        assert any((data / "cockpit-system-backups").iterdir()) and runner.is_file(), "the System helper stays"
+        # Remove deletes: the plugins' files and their update backups, System's helper and schedule,
+        # Media Manager's releases and update helper. Settings and data are other files and stay.
+        for gone in (data / "cloud-sync", data / "cloud-sync-backups", data / "cockpit-system", data / "cockpit-system-backups",
+                     runner, root / "opt/cockpit-media-manager"):
+            assert not gone.exists() and not gone.is_symlink(), f"{gone} was not deleted"
+        assert any((root / "var/log/cockpit-system").glob("*.log")), "logs are kept"
+        assert not (root / "etc/cockpit/cloud-sync.override.json").exists()
+        assert (root / "etc/cockpit/storage-console.override.json").exists(), "the administrator's own override stays"
         assert "Removed: media-manager storage-console cloud-sync system" in removed.stdout
         assert any(record["action"] == "Plugins: remove media-manager, storage-console, cloud-sync, system"
                    for record, _ in run_logs(root).values())

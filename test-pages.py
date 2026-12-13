@@ -50,7 +50,8 @@ subprocess.run(["useradd", "-m", "-s", "/bin/sh", USER], check=True)
 try:
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        runner.REMOVED_PAGES = folder / "removed-pages"
+        runner.OVERRIDES = folder / "etc-cockpit"
+        runner.OVERRIDE_BACKUPS = folder / "page-overrides"
         home = Path(pwd.getpwnam(USER).pw_dir)
         data = home / ".local/share/cockpit"
         for name, label in (("my-tool", "My Tool"), ("cloud-sync", "Cloud Sync"), ("test-page", "My Copy")):
@@ -76,16 +77,42 @@ try:
                 raise AssertionError(f"removed {name}")
             except RuntimeError as error:
                 assert message in str(error), error
-        # Previews change nothing.
+        # Disable: an override hides the menu entry and stops Cockpit loading the page; nothing is deleted.
+        done = runner.set_page_enabled(USER, "my-tool", False)
+        override = json.loads((runner.OVERRIDES / "my-tool.override.json").read_text())
+        assert override["menu"] == {"index": None} and runner.DISABLED in override["conditions"], override
+        assert done["disabled"] and (data / "my-tool/manifest.json").exists()
+        assert {p["name"]: p for p in runner.cockpit_pages(USER)}["my-tool"]["disabled"], "listed as disabled"
+        assert runner.set_page_enabled(USER, "my-tool", False)["disabled"], "disabling twice is fine"
+        assert not runner.set_page_enabled(USER, "my-tool", True)["disabled"]
+        assert not (runner.OVERRIDES / "my-tool.override.json").exists(), "enabling removes System's override"
+        # An administrator's own override is kept: merged while disabled, restored on enable.
+        own = {"menu": {"index": {"order": 3}}, "conditions": [{"path-exists": "/etc/hostname"}]}
+        (runner.OVERRIDES / "hand-tool.override.json").write_text(json.dumps(own))
+        runner.set_page_enabled(USER, "hand-tool", False)
+        merged = json.loads((runner.OVERRIDES / "hand-tool.override.json").read_text())
+        assert merged["conditions"] == [{"path-exists": "/etc/hostname"}, runner.DISABLED], merged
+        runner.set_page_enabled(USER, "hand-tool", True)
+        assert json.loads((runner.OVERRIDES / "hand-tool.override.json").read_text()) == own
+        # Cockpit's start page and System itself stay enabled.
+        (data / "cockpit-system").mkdir()
+        (data / "cockpit-system/manifest.json").write_text(MENU("System"))
+        for name in ("cockpit-system",):
+            try:
+                runner.set_page_enabled(USER, name, False)
+                raise AssertionError(f"disabled {name}")
+            except RuntimeError as error:
+                assert "can't be disabled" in str(error), error
+        shutil.rmtree(data / "cockpit-system")
+        # Previews change nothing; Remove deletes.
+        runner.set_page_enabled(USER, "my-tool", False)
         plan = runner.remove_page(USER, "my-tool", True)
-        assert plan["moveTo"].startswith(str(data / "my-tool-backups")) and (data / "my-tool").exists()
-        # The account's page is moved aside as the account; it can be put back.
-        done = runner.remove_page(USER, "my-tool", False)
-        assert not (data / "my-tool").exists() and (Path(done["moveTo"]) / "manifest.json").exists()
-        assert Path(done["moveTo"]).stat().st_uid == pwd.getpwnam(USER).pw_uid
-        # A page added by hand is moved to System's own folder.
-        done = runner.remove_page(USER, "hand-tool", False)
-        assert not HAND.exists() and Path(done["moveTo"]).parent == runner.REMOVED_PAGES
+        assert plan["delete"] == str(data / "my-tool") and (data / "my-tool").exists()
+        runner.remove_page(USER, "my-tool", False)
+        assert not (data / "my-tool").exists() and not (data / "my-tool-backups").exists()
+        assert not (runner.OVERRIDES / "my-tool.override.json").exists(), "a removed page's Disable override goes too"
+        runner.remove_page(USER, "hand-tool", False)
+        assert not HAND.exists()
         # Removing the account's copy uncovers the packaged page.
         runner.remove_page(USER, "test-page", False)
         page = {p["name"]: p for p in runner.cockpit_pages(USER)}["test-page"]
@@ -126,4 +153,4 @@ try:
                 pass
 finally:
     cleanup()
-print("Cockpit pages listing, account/hand/package removal, apt preview, Cockpit protection and planted-link tests passed.")
+print("Cockpit pages listing, disable/enable with overrides, account/hand/package removal, apt preview, Cockpit protection and planted-link tests passed.")

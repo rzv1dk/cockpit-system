@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.4";
+const VERSION = "0.2.5";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -492,10 +492,10 @@ async function checkPluginReleases() {
 }
 
 const REMOVE_NOTES = {
-    "media-manager": "Its pages, helpers and background services are removed. Its downloaded releases, settings, saved connections, queues and your media are kept, so installing it again picks up where you left off.",
-    "storage-console": "Its pages are removed (with its package, where it was installed with apt). Users, groups, shares, NFS exports and services are not changed.",
-    "cloud-sync": "It is moved to cloud-sync-backups in your Cockpit folder. Its jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running.",
-    "system": "It is moved to cockpit-system-backups in your Cockpit folder, and this page closes. Its helper, schedules and logs are kept. To get it back, run the installer from the command line.",
+    "media-manager": "Its pages, helpers, background services and downloaded releases are deleted. Its settings, saved connections, queues and your media are kept, so installing it again picks up where you left off.",
+    "storage-console": "Its pages are deleted (with its package, where it was installed with apt). Users, groups, shares, NFS exports and services are not changed.",
+    "cloud-sync": "Its pages and their update backups are deleted. Its jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running.",
+    "system": "Its pages, helper and daily update schedule are deleted, and this page closes. Its logs and settings are kept. To get it back, run the installer from the command line.",
 };
 
 /* Install, update or remove with install-all.sh, showing its output. only: one plugin, or all. */
@@ -565,13 +565,13 @@ async function removeCockpitPage(page) {
         return toast(e.message, true);
     }
     const body = page.kind === "package" ? [
-        h("p", {}, `Remove ${label} by removing the Ubuntu package ${page.owner} with apt?`),
+        h("p", {}, `Remove ${label} by removing the Ubuntu package ${page.owner} with apt? Its files are deleted.`),
         plan.packages.length > 1 ? h("p", {}, "apt will also remove these packages, which depend on it:") : null,
         plan.packages.length > 1 ? h("ul", {}, plan.packages.filter(name => name !== page.owner).map(name => h("li", {}, name))) : null,
         h("p", { class: "help" }, "Their settings files are kept, and you can install the package again with apt."),
     ] : [
         h("p", {}, `Remove ${label} from Cockpit?`),
-        h("p", {}, `Its folder ${page.path} is moved to ${plan.moveTo}, so it can be put back.`),
+        h("p", {}, `Its folder ${page.path} is deleted permanently. To keep it but hide it from Cockpit, use Disable instead.`),
     ];
     modal(`Remove ${label}`, body, "Remove", async () => {
         state.pageRemoving = page.name; render();
@@ -583,6 +583,28 @@ async function removeCockpitPage(page) {
             await Promise.all([loadCockpitPages(), loadPlugins()]);
         }
     });
+}
+
+async function toggleCockpitPage(page) {
+    const label = page.labels.join(", ");
+    const enable = page.disabled;
+    const go = async () => {
+        state.pageRemoving = page.name; render();
+        try {
+            await SYS.setPageEnabled((await cockpit.user()).name, page.name, enable);
+            toast(`${enable ? "Enabled" : "Disabled"} ${label}. Reload Cockpit to update its menu.`);
+        } catch (e) {
+            toast(e.message, true);
+        } finally {
+            state.pageRemoving = "";
+            await loadCockpitPages();
+        }
+    };
+    if (enable) return go();
+    modal(`Disable ${label}`, [
+        h("p", {}, `Hide ${label} from Cockpit for every account? Nothing is deleted, and Enable brings it back.`),
+        page.kind === "collection" ? h("p", { class: "help" }, "Its background services, schedules and jobs keep running while the page is disabled.") : null,
+    ], "Disable", go);
 }
 
 function cockpitPagesPanel() {
@@ -598,17 +620,21 @@ function cockpitPagesPanel() {
         h("table", { class: "grid" },
             h("thead", {}, h("tr", {}, h("th", {}, "Page"), h("th", {}, "Folder"), h("th", {}, "Comes from"), h("th", {}, ""))),
             h("tbody", {}, state.cockpitPages.map(page => h("tr", {},
-                h("td", {}, h("div", { class: "name" }, page.labels.join(", "))),
+                h("td", {}, h("div", { class: "name" }, page.labels.join(", ")),
+                    page.disabled ? badge("Disabled", "warn") : null),
                 h("td", {}, h("div", {}, page.name), h("div", { class: "sub" }, page.path)),
                 h("td", {}, PAGE_SOURCES[page.kind](page)),
-                h("td", { class: "act" }, page.kind === "core"
-                    ? h("div", { class: "core-page", title: `Removing it would mean removing ${page.owner}, which Cockpit needs to run.` },
-                        badge("Built-in", "info"),
-                        h("div", { class: "sub" }, "Can't be removed separately"))
-                    : button(state.pageRemoving === page.name ? "Removing…" : "Remove", () => void removeCockpitPage(page),
-                        { kind: "danger", disabled: busy })))))),
+                h("td", { class: "act" }, h("div", { class: "row-actions" },
+                    page.canDisable === false ? null
+                        : button(state.pageRemoving === page.name ? "Working…" : page.disabled ? "Enable" : "Disable",
+                            () => void toggleCockpitPage(page), { kind: page.disabled ? "primary" : "", disabled: busy }),
+                    page.kind === "core"
+                        ? h("div", { class: "core-page", title: `Removing it would mean removing ${page.owner}, which Cockpit needs to run.` },
+                            badge("Built-in", "info"),
+                            h("div", { class: "sub" }, "Can't be removed separately"))
+                        : button("Remove", () => void removeCockpitPage(page), { kind: "danger", disabled: busy }))))))),
         h("div", { class: "panel-body" }, h("p", { class: "help" },
-            "Pages from your Cockpit folder, or added by hand, are moved aside so they can be put back. Pages from an Ubuntu package are removed with apt after showing what it will remove. Cockpit's own pages can't be removed.")));
+            "Disable hides a page from Cockpit for every account without deleting anything; Enable brings it back. Remove deletes it: pages from an Ubuntu package are removed with apt after showing what it will remove. Built-in pages can be disabled but not removed, and Overview and System always stay enabled.")));
 }
 
 function installRunPanel() {

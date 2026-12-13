@@ -99,6 +99,10 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
     };
     /* Every page in Cockpit's menu for this account, with where it comes from. */
     const pages = async user => JSON.parse(await run([RUNNER, "pages", accountName(user)]));
+    async function setPageEnabled(user, name, enabled) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name || "")) throw new Error("Invalid page name.");
+        return JSON.parse(await run([RUNNER, enabled ? "enable-page" : "disable-page", accountName(user), name]));
+    }
     async function removePage(user, name, dryRun) {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name || "")) throw new Error("Invalid page name.");
         return JSON.parse(await run([RUNNER, "remove-page", accountName(user), name, ...(dryRun ? ["--dry-run"] : [])]));
@@ -192,6 +196,6 @@ print(json.dumps({"plugins": {n: {"path": found[n], "version": version(n, found[
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
     return { status, updates, releaseAvailability, githubLatest, githubMain, compareVersions, updateFromGithub, log, clear, extract,
-        PLUGINS, plugins, updateMediaManager, installAll, INSTALL_ALL, pages, removePage,
+        PLUGINS, plugins, updateMediaManager, installAll, INSTALL_ALL, pages, removePage, setPageEnabled,
         listExtracts, downloadUrl, schedule, start, webRedirect, installation };
 })();

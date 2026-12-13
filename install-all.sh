@@ -331,19 +331,26 @@ from_source() { # plugin source-folder version
 newer() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
 
 # ---------- removing ----------
-# Media Manager and Storage Console are removed with their own installers' --uninstall
-# (Media Manager keeps its releases, settings and media). Cloud Sync and System are
-# removed from the account's Cockpit folder by moving them to NAME-backups, so they can
-# be restored; their root helpers, schedules, jobs and logs stay.
-move_aside() { # package-folder-name
+# Remove deletes the plugin's program files. Settings, jobs, schedules, media and logs stay.
+# Media Manager and Storage Console are first removed with their own installers' --uninstall.
+delete_from_account() { # package-folder-name: the folder and its update backups, as the account
     # shellcheck disable=SC2016  # expanded by the user's shell
-    runuser -u "$user" -- env NAME="$1" BASE="$data_home/cockpit" STAMP="$(date +%Y%m%d-%H%M%S)" sh -eu -c '
-        [ -e "$BASE/$NAME" ] || [ -L "$BASE/$NAME" ] || exit 0
-        mkdir -p "$BASE/$NAME-backups"
-        dest="$BASE/$NAME-backups/$STAMP" n=1
-        while [ -e "$dest" ]; do dest="$BASE/$NAME-backups/$STAMP-$n"; n=$((n + 1)); done
-        mv "$BASE/$NAME" "$dest"
-        echo "  moved $BASE/$NAME to $dest"'
+    runuser -u "$user" -- env NAME="$1" BASE="$data_home/cockpit" sh -eu -c '
+        for d in "$BASE/$NAME" "$BASE/$NAME-backups"; do
+            if [ -e "$d" ] || [ -L "$d" ]; then rm -rf -- "$d"; echo "  deleted $d"; fi
+        done'
+}
+
+# A plugin that is removed no longer needs System's Disable override.
+forget_override() { # package-folder-name
+    file="$ROOT/etc/cockpit/$1.override.json"
+    if [ -f "$file" ] && grep -q 'disabled-by-cockpit-system' "$file"; then
+        if [ -f "$ROOT/var/lib/cockpit-system/page-overrides/$1.override.json" ]; then
+            mv "$ROOT/var/lib/cockpit-system/page-overrides/$1.override.json" "$file"
+        else
+            rm -f "$file"
+        fi
+    fi
 }
 
 remove_plugin() { # plugin
@@ -351,17 +358,29 @@ remove_plugin() { # plugin
         media-manager)
             src=$(source_tree cockpit-media-manager) || { say "  could not download Media Manager's installer"; return 1; }
             sh "$src/install.sh" --uninstall --user "$user" || return 1
-            unshadow media-manager ;;
+            for path in "$ROOT/opt/cockpit-media-manager" "$ROOT/usr/local/sbin/cockpit-media-manager-update"; do
+                if [ -e "$path" ] || [ -L "$path" ]; then rm -rf -- "$path"; say "  deleted $path"; fi
+            done
+            delete_from_account disk-usage && delete_from_account cockpit-plugins || return 1
+            forget_override disk-usage
+            say "  Media Manager's settings (/etc/cockpit-media-manager), saved connections and your media are kept." ;;
         storage-console)
             src=$(source_tree cockpit-storage-console) || { say "  could not download Storage Console's installer"; return 1; }
             sh "$src/install.sh" --uninstall || return 1
-            unshadow storage-console ;;
+            delete_from_account storage-console || return 1
+            forget_override storage-console
+            say "  Users, groups, shares, NFS exports and services are not changed." ;;
         cloud-sync)
-            move_aside cloud-sync || return 1
-            say "  Cloud Sync's jobs, schedules, credentials and job runner are kept." ;;
+            delete_from_account cloud-sync || return 1
+            forget_override cloud-sync
+            say "  Cloud Sync's jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running." ;;
         system)
-            move_aside cockpit-system || return 1
-            say "  System's helper, schedules and logs are kept." ;;
+            delete_from_account cockpit-system || return 1
+            for path in "$ROOT/usr/local/sbin/cockpit-system-runner" "$ROOT/etc/cron.d/cockpit-system"; do
+                if [ -e "$path" ] || [ -L "$path" ]; then rm -f -- "$path"; say "  deleted $path"; fi
+            done
+            forget_override cockpit-system
+            say "  System's logs and settings are kept. To install it again, run this installer from the command line." ;;
     esac
 }
 

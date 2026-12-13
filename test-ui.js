@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.2.4",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.2.5",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,7 +82,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.2.5"};state.installType="manual";d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.2.6"};state.installType="manual";d.running=null',ctx);
     assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
     vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
@@ -187,6 +187,29 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     vm.runInContext('state.plugins.installAll=false; state.admin=true',ctx);
     assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("run the installer once"),"how to get the helper");
     vm.runInContext('state.plugins.installAll=false',ctx);
+    // Cockpit pages: Disable/Enable and Remove per page; built-in pages can be disabled but not removed.
+    {
+        vm.runInContext(`state.admin=true; state.installRun=null; state.pageRemoving=""; state.cockpitPages=[
+            {name:"users",labels:["Accounts"],path:"/usr/share/cockpit/users",kind:"core",owner:"cockpit-system",disabled:false,canDisable:true},
+            {name:"systemd",labels:["Overview"],path:"/usr/share/cockpit/systemd",kind:"core",owner:"cockpit-system",disabled:false,canDisable:false},
+            {name:"my-tool",labels:["My Tool"],path:"/home/t/.local/share/cockpit/my-tool",kind:"account",disabled:true,canDisable:true}];`,ctx);
+        const panel=vm.runInContext("cockpitPagesPanel()",ctx);
+        const rowsOf=nodes(panel).filter(n=>n.tag==="tr").slice(1);
+        const buttonsIn=row=>nodes(row).filter(n=>n.tag==="button").map(n=>words(n).join(" "));
+        assert.deepStrictEqual(buttonsIn(rowsOf[0]),["Disable"],"built-in: disable only");
+        assert.deepStrictEqual(buttonsIn(rowsOf[1]),[],"Overview stays enabled");
+        assert.deepStrictEqual(buttonsIn(rowsOf[2]),["Enable","Remove"]);
+        assert(words(rowsOf[2]).includes("Disabled"));
+        const toggles=[];
+        vm.runInContext('SYS.setPageEnabled=async(user,name,enabled)=>{toggleRecord(user,name,enabled);return {}}; loadCockpitPages=async()=>{};',
+            Object.assign(ctx,{toggleRecord:(...a)=>toggles.push(a)}));
+        nodes(rowsOf[0]).find(n=>n.tag==="button").events.click();
+        assert.strictEqual(captured[0],"Disable Accounts");
+        await captured[3]();
+        nodes(rowsOf[2]).find(n=>n.tag==="button").events.click();  // Enable needs no confirmation
+        await new Promise(r=>setImmediate(r));
+        assert.deepStrictEqual(toggles,[["tester","users",false],["tester","my-tool",true]]);
+    }
     // Other GitHub plugins: added from a URL, saved in browser storage, checked on request.
     const store={};
     ctx.localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=String(v)}};
@@ -216,7 +239,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
         const mainCalls=[];
         const main=vm.createContext({cockpit:{spawn:(a,o)=>{const argv=Array.from(a);mainCalls.push([argv,o]);
             if(argv[0]==="curl")return Promise.resolve(replies[argv.at(-1).split("/raw/main/")[1]]);
-            const p=Promise.resolve("");p.stream=fn=>{fn("output");return p};return p}}});
+            const p=Promise.resolve("{}");p.stream=fn=>{fn("output");return p};return p}}});
         vm.runInContext(fs.readFileSync(path.join(__dirname,"system.js"),"utf8")+";this.SYS=SYS",main);
         const byId=Object.fromEntries(main.SYS.PLUGINS.map(p=>[p.id,p]));
         assert.strictEqual((await main.SYS.githubMain(byId["storage-console"])).tag,"v0.2.23");
@@ -234,6 +257,11 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
         await main.SYS.installAll("tester","cloud-sync",()=>{},true);
         assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-plugins-update","--user","tester","--remove","cloud-sync"]);
         assert.throws(()=>main.SYS.installAll("tester",null,()=>{},true),/Choose a plugin/);
+        await main.SYS.setPageEnabled("tester","my-tool",false);
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-system-runner","disable-page","tester","my-tool"]);
+        await main.SYS.setPageEnabled("tester","my-tool",true);
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-system-runner","enable-page","tester","my-tool"]);
+        await assert.rejects(main.SYS.setPageEnabled("tester","../x",true),/Invalid page name/);
     }
     console.log("UI package/release display, update confirmation, release gates, system extract, plugin updates and safe Cockpit command tests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});
