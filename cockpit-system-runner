@@ -66,7 +66,8 @@ EXTRACT_DIR = "system-extracts"
 EXTRACT_LIMIT = 8 * 1024 * 1024
 EXTRACT_TOTAL_LIMIT = 48 * 1024 * 1024
 TREE_LIMIT = 50000
-SKIP_ROOT_DIRS = {"proc", "sys", "dev", "run", "mnt", "media"}
+# Kernel and runtime filesystems. Mounted data is skipped by device instead of by name.
+SKIP_ROOT_DIRS = {"proc", "sys", "dev", "run"}
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l", "UCF_FORCE_CONFFOLD": "1"}
 APT = ["/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3",
@@ -690,6 +691,7 @@ def tree_lines(base, max_depth, skip_top=()):
     if base.is_symlink() or not base.is_dir():
         return "\n".join(lines + ["(unavailable)"]) + "\n"
     count = 0
+    device = base.stat().st_dev
     for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=False):
         current = Path(dirpath)
         try:
@@ -701,6 +703,15 @@ def tree_lines(base, max_depth, skip_top=()):
             dirnames[:] = sorted(d for d in dirnames if d not in skip_top)
         if depth >= max_depth:
             dirnames[:] = []
+        # Stay on the listed filesystem, like find -xdev, so data mounts are not walked.
+        kept = []
+        for name in dirnames:
+            try:
+                if os.lstat(current / name).st_dev == device:
+                    kept.append(name)
+            except OSError:
+                pass
+        dirnames[:] = kept
         dirnames.sort()
         filenames.sort()
         for directory in dirnames:
