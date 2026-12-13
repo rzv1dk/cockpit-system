@@ -25,6 +25,7 @@ const ICONS = {
     release: '<path d="M12 20V8M6 14l6-6 6 6M5 4h14"/>',
     schedule: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
     logs: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+    plugins: '<path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
@@ -51,6 +52,7 @@ const state = {
     packages: null, packagesError: "", packagesBusy: false, packagesChecked: 0, packagesMarker: "",
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
+    plugins: null, pluginsError: "", pluginsBusy: false, pluginLatest: {}, pluginsChecked: false, pluginInstalling: "",
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
     webRedirect: null, webRedirectError: "", webRedirectBusy: false,
     installType: null,
@@ -462,13 +464,90 @@ function settingsPage(d) {
                 : null,
             h("p", { class: "help" }, "Only newer published releases from rzv1dk/cockpit-system are offered. Updates verify SHA256SUMS over HTTPS, back up both components, and require confirmation. Checksums are not independent signatures."))];
 }
-const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, settings: settingsPage };
-const labels = { overview: "Overview", updates: "Package Updates", release: "Release Upgrade", schedule: "Automatic Updates", logs: "Logs", settings: "Settings" };
+/* ---------- Plugins: every Cockpit plugin from this collection in one place ---------- */
+async function loadPlugins() {
+    state.pluginsError = "";
+    try { state.plugins = await SYS.plugins() }
+    catch (e) { state.plugins = null; state.pluginsError = e.message }
+    render();
+}
+async function checkPluginReleases() {
+    if (state.pluginsBusy) return;
+    state.pluginsBusy = true; render();
+    const results = await Promise.allSettled(SYS.PLUGINS.map(p => SYS.githubLatest(p.repo)));
+    state.pluginLatest = Object.fromEntries(SYS.PLUGINS.map((p, i) => [p.id,
+        results[i].status === "fulfilled" ? { tag: results[i].value.tag } : { error: results[i].reason.message }]));
+    state.pluginsChecked = true;
+    state.pluginsBusy = false;
+    render();
+}
+function installMediaManager(version) {
+    modal(`Update Media Manager to ${version}`, [
+        h("p", {}, `Download Media Manager ${version} from GitHub and switch to it? The archive is checked against the release's SHA-256 checksum, which comes from the same repository and is not an independent signature.`),
+        h("p", {}, "Previous releases are kept. Saved settings, credentials, queues and media are not changed. Reload Cockpit afterwards; background workers keep running the previous code until they restart."),
+    ], "Install update", async () => {
+        state.pluginInstalling = "disk-usage"; render();
+        try {
+            const result = await SYS.updateMediaManager(version);
+            toast(`Installed Media Manager ${result.installed}. Reload Cockpit to load it.`);
+        } finally {
+            state.pluginInstalling = "";
+            await loadPlugins();
+        }
+    });
+}
+function pluginsPage() {
+    const list = state.plugins?.plugins || [];
+    const jump = path => e => { e.preventDefault(); cockpit.jump(path) };
+    const row = p => {
+        const latest = state.pluginLatest[p.id];
+        const cmp = p.version && latest?.tag ? SYS.compareVersions(p.version.replace(/-local$/, ""), latest.tag) : null;
+        const latestText = !state.pluginsChecked ? h("span", { class: "sub" }, "Not checked")
+            : latest?.error ? h("span", { class: "sub" }, `Check failed: ${latest.error}`)
+            : !p.installed ? h("span", {}, latest.tag)
+            : cmp === null ? h("span", {}, latest.tag)
+            : cmp < 0 ? badge(`Update available: ${latest.tag}`, "warn")
+            : cmp === 0 ? badge(`Up to date (${latest.tag})`, "ok") : h("span", {}, `${latest.tag} (installed is newer)`);
+        let action = null;
+        if (!p.installed) action = h("a", { href: `https://github.com/${p.repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, "Get it on GitHub");
+        else if (p.id === "disk-usage" && cmp === -1 && state.plugins.mediaUpdater)
+            action = button(state.pluginInstalling === p.id ? "Installing…" : "Install update", () => installMediaManager(latest.tag.slice(1)),
+                { kind: "primary", disabled: state.admin !== true || !!state.pluginInstalling });
+        else if (p.id === "cockpit-system")
+            action = h("a", { href: "#/settings", onclick: e => { e.preventDefault(); cockpit.location.go(["settings"]) } },
+                cmp === -1 ? "Update in Settings" : "Settings");
+        else action = h("a", { href: p.open, onclick: jump(p.open) }, cmp === -1 ? `Update in ${p.name}` : `Open ${p.name}`);
+        return h("tr", {},
+            h("td", {}, h("div", { class: "name" }, p.name),
+                h("div", { class: "sub" }, h("a", { href: `https://github.com/${p.repo}`, target: "_blank", rel: "noopener noreferrer" }, p.repo))),
+            h("td", {}, p.installed ? badge(p.version || "Version unknown", p.version ? "" : "warn") : h("span", { class: "sub" }, "Not installed")),
+            h("td", {}, latestText),
+            h("td", { class: "act" }, action));
+    };
+    return [title("Plugins", "Cockpit plugins from this collection: installed versions and GitHub releases."),
+        state.pluginsError ? banner("bad", `Could not list installed plugins: ${state.pluginsError}`) : null,
+        h("div", { class: "panel" },
+            h("div", { class: "panel-title" }, "Installed plugins", h("span", { class: "spacer" }),
+                button(state.pluginsBusy ? "Checking…" : "Check for updates", checkPluginReleases, { disabled: state.pluginsBusy })),
+            !state.plugins && !state.pluginsError ? h("div", { class: "panel-body" }, "Loading…")
+                : h("table", { class: "grid" },
+                    h("thead", {}, h("tr", {}, h("th", {}, "Plugin"), h("th", {}, "Installed"), h("th", {}, "Latest release"), h("th", {}, ""))),
+                    h("tbody", {}, list.map(row)))),
+        state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed) && !state.plugins.mediaUpdater
+            ? banner("info", "Media Manager updates need its update helper at /usr/local/sbin/cockpit-media-manager-update. See the Media Manager README for the managed installation layout.") : null,
+        state.admin !== true && state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed)
+            ? banner("warn", "Turn on administrative access in Cockpit's top bar to install Media Manager updates.") : null,
+        h("p", { class: "help" }, "Media Manager is updated here. System, Storage Console and Cloud Sync are updated from their own Settings, which check each release's SHA256SUMS, back up the current files and ask for confirmation. Checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
+}
+
+const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, plugins: pluginsPage, settings: settingsPage };
+const labels = { overview: "Overview", updates: "Package Updates", release: "Release Upgrade", schedule: "Automatic Updates", logs: "Logs", plugins: "Plugins", settings: "Settings" };
 function render() {
     const root = document.getElementById("app");
     if (!root) return;
     let body;
-    if (state.admin !== true) body = [title("System", "Administrative access is required."), banner("warn", "Turn on administrative access in Cockpit's top bar to manage updates.")];
+    if (state.page === "plugins") body = pluginsPage();
+    else if (state.admin !== true) body = [title("System", "Administrative access is required."), banner("warn", "Turn on administrative access in Cockpit's top bar to manage updates.")];
     else if (!state.data) body = [title("System", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
     else body = [state.error ? banner("bad", state.error) : null, (pages[state.page] || overview)(state.data)];
     root.replaceChildren(
@@ -491,6 +570,7 @@ function route() {
     render();
     if (state.page === "settings" && state.admin === true && state.data?.version === VERSION) loadWebRedirect();
     if (state.page === "settings") SYS.installation().then(type => { state.installType = type; render(); });
+    if (state.page === "plugins" && !state.plugins) void loadPlugins();
 }
 function watchSuperuser() {
     try {

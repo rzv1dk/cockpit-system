@@ -101,6 +101,7 @@ svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor
 /* ---------- panels, toolbar, tables ---------- */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .panel + .panel { margin-top: 16px; }
+.panel-title .spacer { flex: 1; }
 .panel-title { padding: 12px 16px; border-bottom: 1px solid var(--line-2); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .panel-body { padding: 14px 16px; }
 
@@ -351,3 +352,6 @@ pre.cmd {
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--panel-2); padding: 1px 4px; border-radius: 3px; }
 .banner code { background: rgba(127,127,127,.12); }
 @media (max-width: 760px) { .swapline { padding-left: 0; } }
+
+.content a { color: var(--accent-hi); text-decoration: none; }
+.content a:hover { text-decoration: underline; }

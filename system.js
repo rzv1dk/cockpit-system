@@ -11,10 +11,11 @@ const SYS = (() => {
     const status = async () => JSON.parse(await run([RUNNER, "status"]));
     const updates = async () => JSON.parse(await run([RUNNER, "updates"]));
     const releaseAvailability = async () => JSON.parse(await run([RUNNER, "release-availability"]));
-    async function githubLatest() {
+    async function githubLatest(repo = "rzv1dk/cockpit-system") {
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error("Invalid repository.");
         const out = await run(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "20",
             "--proto", "=https", "--proto-redir", "=https",
-            "https://api.github.com/repos/rzv1dk/cockpit-system/releases/latest"], false);
+            `https://api.github.com/repos/${repo}/releases/latest`], false);
         const result = JSON.parse(out);
         if (!/^v\d+\.\d+\.\d+$/.test(result.tag_name || "") || result.draft || result.prerelease)
             throw new Error("GitHub did not return a valid stable release.");
@@ -77,6 +78,58 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
         return run(["systemd-run", "--quiet", "--no-block", "--collect", `--unit=${unit}`,
             `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
     };
+    /* The Cockpit plugins this page manages: Cockpit package name, GitHub repository and
+       where each keeps its version. Updates for the others are made in their own Settings. */
+    const PLUGINS = [
+        { id: "storage-console", name: "Storage Console", repo: "rzv1dk/cockpit-storage-console", open: "/storage-console/settings" },
+        { id: "cloud-sync", name: "Cloud Sync", repo: "rzv1dk/cockpit-cloud-sync", open: "/cloud-sync/settings" },
+        { id: "cockpit-system", name: "System", repo: "rzv1dk/cockpit-system", open: "/cockpit-system/settings" },
+        { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings" },
+    ];
+    const MEDIA_UPDATER = "/usr/local/sbin/cockpit-media-manager-update";
+    /* Lists installed Cockpit packages and reads each managed plugin's version. Read-only. */
+    const PLUGINS_SCRIPT = `import json, os, re, subprocess, sys
+from pathlib import Path
+out = subprocess.run(["cockpit-bridge", "--packages"], capture_output=True, text=True,
+                     env={**os.environ, "LC_ALL": "C"}, timeout=20).stdout
+found = {}
+for line in out.splitlines():
+    parts = re.split(r"\\s{2,}", line.strip())
+    if len(parts) >= 2 and parts[-1].startswith("/"):
+        found[parts[0]] = parts[-1]
+VERSION = re.compile(r"\\d+\\.\\d+\\.\\d+(?:-local)?")
+def text(path):
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+        return value if VERSION.fullmatch(value) else None
+    except OSError:
+        return None
+def version(name, path):
+    p = Path(path)
+    if name == "storage-console":
+        try:
+            m = re.search(r'STORAGE_CONSOLE_VERSION = "([^"]+)"', (p / "app.js").read_text(encoding="utf-8"))
+            return m[1] if m and VERSION.fullmatch(m[1]) else None
+        except OSError:
+            return None
+    if name == "disk-usage":
+        return text(p.resolve() / ".." / "VERSION")
+    return text(p / "VERSION")
+names = sys.argv[1:]
+print(json.dumps({"plugins": {n: {"path": found[n], "version": version(n, found[n])} for n in names if n in found},
+                  "mediaUpdater": os.access("${MEDIA_UPDATER}", os.X_OK)}))`;
+    async function plugins() {
+        const local = JSON.parse(await run(["python3", "-I", "-c", PLUGINS_SCRIPT, ...PLUGINS.map(p => p.id)], false));
+        return {
+            mediaUpdater: local.mediaUpdater,
+            plugins: PLUGINS.map(p => ({ ...p, installed: Boolean(local.plugins[p.id]),
+                version: local.plugins[p.id]?.version || null, path: local.plugins[p.id]?.path || null })),
+        };
+    }
+    async function updateMediaManager(version) {
+        if (!/^\d+\.\d+\.\d+$/.test(version || "")) throw new Error("Check for updates before installing one.");
+        return JSON.parse(await run([MEDIA_UPDATER, "install", version]));
+    }
     const listExtracts = async () => JSON.parse(await run([RUNNER, "list-extracts"], false));
     const webRedirect = async action => {
         if (!["status", "enable", "disable"].includes(action)) throw new Error("Invalid redirect action.");
@@ -96,5 +149,6 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
     return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract,
+        PLUGINS, plugins, updateMediaManager,
         listExtracts, downloadUrl, schedule, start, webRedirect, installation };
 })();
