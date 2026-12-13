@@ -49,6 +49,16 @@ Keep the browser open during a GitHub update. The helper is updated first; if th
 
 `python3 test-release-bundle.py <archive> <SHA256SUMS>` validates a built release using both updater implementations without network access.
 
+## Verifying a release
+
+Every release file published from now on is signed by GitHub Actions with a build provenance attestation, which records the repository, workflow and commit that built it. Unlike `SHA256SUMS`, the signature is not stored in this repository, so it also shows the file came from this repository's own release workflow. With the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify cockpit-system-vX.Y.Z.tar.gz --repo rzv1dk/cockpit-system
+```
+
+Releases published before this change carry only their checksums.
+
 ## License
 
 Apache License 2.0. The stylesheet shares the palette and layout from the author's Cloud Sync and Storage Console plugins.
