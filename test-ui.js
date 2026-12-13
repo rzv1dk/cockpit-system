@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.1.10",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.1.11",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,7 +82,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.1.11"};state.installType="manual";d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.1.12"};state.installType="manual";d.running=null',ctx);
     assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
     vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
@@ -116,8 +116,8 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     // Plugins page: versions, release comparison and the Media Manager update path.
     vm.runInContext(`state.admin=true; state.plugins={mediaUpdater:true,plugins:SYS.PLUGINS.map(p=>({...p,installed:p.id!=="cloud-sync",
         version:{"storage-console":"0.2.22","cockpit-system":"0.1.10","disk-usage":"1.1.0"}[p.id]||null,path:"/x"}))};
-        state.pluginsChecked=true; state.pluginLatest={"storage-console":{tag:"v0.2.22"},"cloud-sync":{tag:"v1.2.0"},
-        "cockpit-system":{tag:"v0.1.11"},"disk-usage":{tag:"v1.2.0"}};`,ctx);
+        state.pluginsChecked=true; state.pluginLatest={"storage-console":{tag:"v0.2.22",source:"release"},"cloud-sync":{tag:"v1.2.0",source:"release"},
+        "cockpit-system":{tag:"v0.1.11",source:"release"},"disk-usage":{tag:"v1.2.0",source:"release"}};`,ctx);
     page=vm.runInContext("pluginsPage()",ctx);
     const text=words(page).join(" ");
     for (const expected of ["Up to date (v0.2.22)","Not installed","Update in Settings","Update available: v1.2.0","Get it on GitHub"])
@@ -136,6 +136,40 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     vm.runInContext('state.plugins.mediaUpdater=false; state.admin=true',ctx);
     page=vm.runInContext("pluginsPage()",ctx);
     assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")), "no install without the helper");
+    // With the installer helper: the newest of release and main branch, Update and Update all.
+    vm.runInContext(`state.plugins.installAll=true; state.pluginLatest={"storage-console":{tag:"v0.2.23",source:"main",release:"v0.2.22",main:"v0.2.23"},
+        "cloud-sync":{tag:"v1.2.0",source:"main",release:"v1.1.5",main:"v1.2.0"},"cockpit-system":{tag:"v0.1.10",source:"release",release:"v0.1.10",main:"v0.1.10"},
+        "disk-usage":{tag:"v2.3.0",source:"main",release:"v1.0.1",main:"v2.3.0"}};`,ctx);
+    page=vm.runInContext("pluginsPage()",ctx);
+    const newest=words(page).join(" ");
+    for (const expected of ["Update available: v2.3.0 (main branch)","Up to date (v0.1.10)","Release v1.0.1 · main branch v2.3.0","Update all"])
+        assert(newest.includes(expected), expected);
+    const updateButtons=nodes(page).filter(n=>n.tag==="button"&&words(n).join(" ")==="Update");
+    assert.strictEqual(updateButtons.length,2,"Update for Storage Console and Media Manager");
+    assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")),"the installer replaces the release-only path");
+    const installs=[];
+    vm.runInContext('SYS.installAll=async(user,only,out)=>{installRecord(user,only);out("== media-manager\\n");out("Installed or updated: media-manager\\n")}; loadPlugins=async()=>{}; checkPluginReleases=async()=>{};',
+        Object.assign(ctx,{installRecord:(...a)=>installs.push(a)}));
+    updateButtons[1].events.click();
+    assert.strictEqual(captured[0],"Update Media Manager");
+    await captured[3]();
+    assert.deepStrictEqual(installs,[["tester","media-manager"]]);
+    page=vm.runInContext("pluginsPage()",ctx);
+    assert(words(page).join(" ").includes("Installed or updated: media-manager"),"the installer output is shown: "+JSON.stringify(vm.runInContext("state.installRun",ctx))+words(page).slice(0,12).join("|"));
+    assert(words(page).join(" ").includes("Finished: reload Cockpit"));
+    nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update all")).events.click();
+    assert.strictEqual(captured[0],"Update all plugins");
+    await captured[3]();
+    assert.deepStrictEqual(installs[1],["tester",null]);
+    vm.runInContext('SYS.installAll=async(user,only,out)=>{out("Failed: cloud-sync\\n");throw new Error("exit 1")}',ctx);
+    await captured[3]();
+    assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("Finished with errors"));
+    vm.runInContext('state.installRun=null; state.admin=false',ctx);
+    page=vm.runInContext("pluginsPage()",ctx);
+    assert(nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update all")).disabled,"updating needs administrative access");
+    vm.runInContext('state.plugins.installAll=false; state.admin=true',ctx);
+    assert(words(vm.runInContext("pluginsPage()",ctx)).join(" ").includes("run the installer once"),"how to get the helper");
+    vm.runInContext('state.plugins.installAll=false',ctx);
     // Other GitHub plugins: added from a URL, saved in browser storage, checked on request.
     const store={};
     ctx.localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=String(v)}};
@@ -160,6 +194,26 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
         assert.deepStrictEqual(pluginCalls[0][0],["/usr/local/sbin/cockpit-media-manager-update","install","1.2.0"]);
         assert.strictEqual(pluginCalls[0][1].superuser,"require");
         await assert.rejects(sandbox.SYS.githubLatest("bad repo"),/Invalid repository/);
+        // Main-branch versions, and the installer run with administrative access.
+        const replies={"src/app.js":'"use strict";\nconst STORAGE_CONSOLE_VERSION = "0.2.23";\n',"VERSION":"1.2.0\n","payload/VERSION":"2.3.0\n"};
+        const mainCalls=[];
+        const main=vm.createContext({cockpit:{spawn:(a,o)=>{const argv=Array.from(a);mainCalls.push([argv,o]);
+            if(argv[0]==="curl")return Promise.resolve(replies[argv.at(-1).split("/raw/main/")[1]]);
+            const p=Promise.resolve("");p.stream=fn=>{fn("output");return p};return p}}});
+        vm.runInContext(fs.readFileSync(path.join(__dirname,"system.js"),"utf8")+";this.SYS=SYS",main);
+        const byId=Object.fromEntries(main.SYS.PLUGINS.map(p=>[p.id,p]));
+        assert.strictEqual((await main.SYS.githubMain(byId["storage-console"])).tag,"v0.2.23");
+        assert.strictEqual((await main.SYS.githubMain(byId["disk-usage"])).tag,"v2.3.0");
+        assert.strictEqual(mainCalls.at(-1)[0].at(-1),"https://github.com/rzv1dk/cockpit-media-manager/raw/main/payload/VERSION");
+        replies["VERSION"]="<html>not a version</html>";
+        await assert.rejects(main.SYS.githubMain(byId["cloud-sync"]),/did not state a version/);
+        let streamed="";
+        await main.SYS.installAll("tester","media-manager",c=>{streamed+=c});
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-plugins-update","--user","tester","--only","media-manager"]);
+        assert.strictEqual(mainCalls.at(-1)[1].superuser,"require");
+        assert.strictEqual(streamed,"output");
+        assert.throws(()=>main.SYS.installAll("a;b",null,()=>{}),/Unknown Cockpit account/);
+        assert.throws(()=>main.SYS.installAll("tester","everything",()=>{}),/Unknown plugin/);
     }
     console.log("UI package/release display, update confirmation, release gates, system extract, plugin updates and safe Cockpit command tests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});

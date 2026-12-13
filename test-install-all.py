@@ -69,7 +69,7 @@ def publish(base, release=None, code=None, skip_assets=(), broken=None):
             "manifest.json": "{}", "VERSION": f"{code}\n", "app.js": "//", "cloud-sync-run": "#!/bin/bash\n", "tests/x.js": "//"})
         archive(base / "cockpit-system/source.tar.gz", "cockpit-system-main", {
             "manifest.json": "{}", "VERSION": f"{code}\n", "app.js": "//", "updater.py": "#",
-            "cockpit-system-runner": "#!/usr/bin/python3\n", "test-runner.py": "#"})
+            "cockpit-system-runner": "#!/usr/bin/python3\n", "test-runner.py": "#", "install-all.sh": f"#!/bin/sh\n# main {code}\n"})
     if release:
         tag = f"v{release}"
         for repo in REPOS:
@@ -128,7 +128,7 @@ try:
         publish(base, release="1.0.0", code="1.0.0")
         done = run(base, root, "--user", USER)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert loads(done) == dict.fromkeys(everything, "1.0.0"), done.stdout
+        assert loads(done) == dict.fromkeys(everything, "1.0.0"), repr(done.stdout[-900:]) + done.stderr
         assert done.calls == [f"media-manager-release --user {USER}", "storage-console-release "], done.calls
         assert not (data / "cockpit-system/cockpit-system-runner").exists() and runner.stat().st_mode & 0o777 == 0o755
         for path in (data / "cloud-sync", data / "cloud-sync/app.js", data / "cockpit-system"):
@@ -146,6 +146,10 @@ try:
         assert loads(newer) == dict.fromkeys(everything, "1.1.0"), newer.stdout
         assert newer.calls[0].startswith(f"media-manager-source --user {USER} --from ") and newer.calls[1] == "storage-console-source "
         assert not (data / "cloud-sync/tests").exists() and not (data / "cockpit-system/test-runner.py").exists(), "only plugin files"
+        # The installer keeps a root-owned copy of itself for System's Update all button.
+        helper = root / "usr/local/sbin/cockpit-plugins-update"
+        assert helper.read_text() == "#!/bin/sh\n# main 1.1.0\n" and helper.stat().st_mode & 0o777 == 0o755
+        assert not (data / "cockpit-system/install-all.sh").exists()
 
         # A newer release wins over older code.
         publish(base, release="1.2.0", code="1.1.0")

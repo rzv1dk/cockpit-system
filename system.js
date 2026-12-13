@@ -80,12 +80,43 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
     };
     /* The Cockpit plugins this page manages: Cockpit package name, GitHub repository and
        where each keeps its version. Updates for the others are made in their own Settings. */
+    // versionFile: where each repository's main branch states its version; installer: the
+    // name install-all.sh uses for it.
     const PLUGINS = [
-        { id: "storage-console", name: "Storage Console", repo: "rzv1dk/cockpit-storage-console", open: "/storage-console/settings" },
-        { id: "cloud-sync", name: "Cloud Sync", repo: "rzv1dk/cockpit-cloud-sync", open: "/cloud-sync/settings" },
-        { id: "cockpit-system", name: "System", repo: "rzv1dk/cockpit-system", open: "/cockpit-system/settings" },
-        { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings" },
+        { id: "storage-console", name: "Storage Console", repo: "rzv1dk/cockpit-storage-console", open: "/storage-console/settings",
+          versionFile: "src/app.js", installer: "storage-console" },
+        { id: "cloud-sync", name: "Cloud Sync", repo: "rzv1dk/cockpit-cloud-sync", open: "/cloud-sync/settings",
+          versionFile: "VERSION", installer: "cloud-sync" },
+        { id: "cockpit-system", name: "System", repo: "rzv1dk/cockpit-system", open: "/cockpit-system/settings",
+          versionFile: "VERSION", installer: "system" },
+        { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings",
+          versionFile: "payload/VERSION", installer: "media-manager" },
     ];
+    const INSTALL_ALL = "/usr/local/sbin/cockpit-plugins-update";
+    /* The version on a plugin's main branch, which can be newer than its latest release. */
+    async function githubMain(plugin) {
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(plugin.repo) || !/^[A-Za-z0-9_./-]+$/.test(plugin.versionFile))
+            throw new Error("Invalid repository.");
+        const out = await run(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "20",
+            "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "1048576",
+            `https://github.com/${plugin.repo}/raw/main/${plugin.versionFile}`], false);
+        const found = plugin.versionFile.endsWith(".js")
+            ? /^const STORAGE_CONSOLE_VERSION = "(\d+\.\d+\.\d+)";$/m.exec(out) : /^(\d+\.\d+\.\d+)\s*$/.exec(out);
+        if (!found) throw new Error("The main branch did not state a version.");
+        return { tag: `v${found[1]}` };
+    }
+    /* Run install-all.sh (installed root-owned by itself) for the signed-in account. */
+    function installAll(user, only, onOutput) {
+        if (!/^[A-Za-z0-9._-]+$/.test(user || "")) throw new Error("Unknown Cockpit account.");
+        const argv = [INSTALL_ALL, "--user", user];
+        if (only) {
+            if (!PLUGINS.some(p => p.installer === only)) throw new Error("Unknown plugin.");
+            argv.push("--only", only);
+        }
+        const process = cockpit.spawn(argv, { superuser: "require", err: "out", environ: ["LC_ALL=C.UTF-8"] });
+        process.stream(onOutput);
+        return process;
+    }
     const MEDIA_UPDATER = "/usr/local/sbin/cockpit-media-manager-update";
     /* Lists installed Cockpit packages and reads each managed plugin's version. Read-only. */
     const PLUGINS_SCRIPT = `import json, os, re, subprocess, sys
@@ -117,11 +148,12 @@ def version(name, path):
     return text(p / "VERSION")
 names = sys.argv[1:]
 print(json.dumps({"plugins": {n: {"path": found[n], "version": version(n, found[n])} for n in names if n in found},
-                  "mediaUpdater": os.access("${MEDIA_UPDATER}", os.X_OK)}))`;
+                  "mediaUpdater": os.access("${MEDIA_UPDATER}", os.X_OK),
+                  "installAll": os.access("${INSTALL_ALL}", os.X_OK)}))`;
     async function plugins() {
         const local = JSON.parse(await run(["python3", "-I", "-c", PLUGINS_SCRIPT, ...PLUGINS.map(p => p.id)], false));
         return {
-            mediaUpdater: local.mediaUpdater,
+            mediaUpdater: local.mediaUpdater, installAll: Boolean(local.installAll),
             plugins: PLUGINS.map(p => ({ ...p, installed: Boolean(local.plugins[p.id]),
                 version: local.plugins[p.id]?.version || null, path: local.plugins[p.id]?.path || null })),
         };
@@ -148,7 +180,7 @@ print(json.dumps({"plugins": {n: {"path": found[n], "version": version(n, found[
         const query = btoa(String.fromCharCode(...new TextEncoder().encode(options)));
         return `${new URL(cockpit.transport.uri(`channel/${cockpit.transport.csrf_token}`)).pathname}?${query}`;
     }
-    return { status, updates, releaseAvailability, githubLatest, compareVersions, updateFromGithub, log, clear, extract,
-        PLUGINS, plugins, updateMediaManager,
+    return { status, updates, releaseAvailability, githubLatest, githubMain, compareVersions, updateFromGithub, log, clear, extract,
+        PLUGINS, plugins, updateMediaManager, installAll, INSTALL_ALL,
         listExtracts, downloadUrl, schedule, start, webRedirect, installation };
 })();

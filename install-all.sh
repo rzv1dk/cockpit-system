@@ -376,6 +376,19 @@ for name in $selected; do
     if [ "$status" = 0 ]; then ok="$ok $name"; else say "  FAILED"; failed="$failed $name"; fi
 done
 
+# Keep a root-owned copy of this installer for System's Plugins page (Update all), taken
+# from the System repository's main branch like the script itself.
+self_install() {
+    src=$(source_tree cockpit-system) || return 0
+    [ -f "$src/install-all.sh" ] && sh -n "$src/install-all.sh" 2>/dev/null || return 0
+    target="$ROOT/usr/local/sbin/cockpit-plugins-update"
+    install -d -m 0755 "$ROOT/usr/local/sbin" &&
+        install -m 0755 "$src/install-all.sh" "$target.new" || return 0
+    if [ -z "$ROOT" ]; then chown root:root "$target.new" || { rm -f "$target.new"; return 0; }; fi
+    mv "$target.new" "$target"
+}
+self_install
+
 say ""
 say "Cockpit now loads, for $user:"
 for name in $selected; do

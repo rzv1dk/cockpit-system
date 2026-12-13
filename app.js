@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.10";
+const VERSION = "0.1.11";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -53,6 +53,7 @@ const state = {
     releaseAvailable: null, releaseError: "", releaseBusy: false, releaseChecked: 0,
     github: null, githubError: "", githubBusy: false,
     plugins: null, pluginsError: "", pluginsBusy: false, pluginLatest: {}, pluginsChecked: false, pluginInstalling: "",
+    installRun: null, // { title, output, running, ok }
     otherRepos: null, otherLatest: {}, otherDraft: "", otherStatus: "",
     extractBusy: false, extractDownloading: false, extractResult: null, extractError: "",
     webRedirect: null, webRedirectError: "", webRedirectBusy: false,
@@ -472,15 +473,62 @@ async function loadPlugins() {
     catch (e) { state.plugins = null; state.pluginsError = e.message }
     render();
 }
+/* The newest version of each plugin: its latest release, or its main branch when that is newer
+   (a version not released yet). install-all.sh makes the same choice. */
 async function checkPluginReleases() {
     if (state.pluginsBusy) return;
     state.pluginsBusy = true; render();
-    const results = await Promise.allSettled(SYS.PLUGINS.map(p => SYS.githubLatest(p.repo)));
-    state.pluginLatest = Object.fromEntries(SYS.PLUGINS.map((p, i) => [p.id,
-        results[i].status === "fulfilled" ? { tag: results[i].value.tag } : { error: results[i].reason.message }]));
+    const results = await Promise.all(SYS.PLUGINS.map(p => Promise.allSettled([SYS.githubLatest(p.repo), SYS.githubMain(p)])));
+    state.pluginLatest = Object.fromEntries(SYS.PLUGINS.map((p, i) => {
+        const [release, main] = results[i].map(r => r.status === "fulfilled" ? r.value.tag : null);
+        if (!release && !main) return [p.id, { error: results[i][0].reason?.message || "GitHub could not be reached." }];
+        const fromMain = main && (!release || SYS.compareVersions(main, release) > 0);
+        return [p.id, { tag: fromMain ? main : release, source: fromMain ? "main" : "release", release, main }];
+    }));
     state.pluginsChecked = true;
     state.pluginsBusy = false;
     render();
+}
+
+/* Install or update with install-all.sh, showing its output. only: one plugin, or all. */
+function runInstallAll(only, label) {
+    const plugin = only && SYS.PLUGINS.find(p => p.installer === only);
+    modal(only ? `Update ${plugin.name}` : "Update all plugins", [
+        h("p", {}, only ? `Install the newest ${plugin.name} from GitHub?` : "Install or update all four plugins from GitHub?"),
+        h("p", {}, "Each plugin's latest release is used, or its main branch when that is newer. Release files are checked against their published checksums; a plugin built from the main branch has none. Settings, jobs, media and logs are kept, and Cockpit's own packages may be installed with apt."),
+    ], label, async () => {
+        const user = (await cockpit.user()).name;
+        state.installRun = { title: only ? `Updating ${plugin.name}` : "Updating all plugins", output: "", running: true, ok: null };
+        render();
+        try {
+            await SYS.installAll(user, only, chunk => {
+                state.installRun.output += chunk;
+                render();
+                const log = document.getElementById?.("install-log");
+                if (log) log.scrollTop = log.scrollHeight;
+            });
+            state.installRun.ok = true;
+        } catch (e) {
+            state.installRun.ok = false;
+            if (e?.message && !state.installRun.output.includes(e.message)) state.installRun.output += `\n${e.message}\n`;
+        } finally {
+            state.installRun.running = false;
+            await loadPlugins();
+            state.pluginsChecked = false;
+            void checkPluginReleases();
+        }
+    });
+}
+
+function installRunPanel() {
+    const run = state.installRun;
+    if (!run) return null;
+    const result = run.running ? badge("Running…") : run.ok ? badge("Finished: reload Cockpit to load the new versions", "ok")
+        : badge("Finished with errors: see the output", "bad");
+    return h("div", { class: "panel" },
+        h("div", { class: "panel-title" }, run.title, h("span", { class: "spacer" }), result,
+            run.running ? null : button("Close", () => { state.installRun = null; render() })),
+        h("pre", { class: "install-log", id: "install-log" }, run.output || "Starting…"));
 }
 function installMediaManager(version) {
     modal(`Update Media Manager to ${version}`, [
@@ -568,18 +616,26 @@ function otherPluginsPanel() {
 function pluginsPage() {
     const list = state.plugins?.plugins || [];
     const jump = path => e => { e.preventDefault(); cockpit.jump(path) };
+    const canInstall = state.plugins?.installAll;
+    const busy = Boolean(state.installRun?.running || state.pluginInstalling);
     const row = p => {
         const latest = state.pluginLatest[p.id];
         const cmp = p.version && latest?.tag ? SYS.compareVersions(p.version.replace(/-local$/, ""), latest.tag) : null;
+        const where = latest?.source === "main" ? " (main branch)" : "";
         const latestText = !state.pluginsChecked ? h("span", { class: "sub" }, "Not checked")
             : latest?.error ? h("span", { class: "sub" }, `Check failed: ${latest.error}`)
-            : !p.installed ? h("span", {}, latest.tag)
-            : cmp === null ? h("span", {}, latest.tag)
-            : cmp < 0 ? badge(`Update available: ${latest.tag}`, "warn")
+            : !p.installed ? h("span", {}, `${latest.tag}${where}`)
+            : cmp === null ? h("span", {}, `${latest.tag}${where}`)
+            : cmp < 0 ? badge(`Update available: ${latest.tag}${where}`, "warn")
             : cmp === 0 ? badge(`Up to date (${latest.tag})`, "ok") : h("span", {}, `${latest.tag} (installed is newer)`);
+        const detail = state.pluginsChecked && !latest?.error
+            ? h("div", { class: "sub" }, `Release ${latest.release || "none"} · main branch ${latest.main || "unknown"}`) : null;
         let action = null;
-        if (!p.installed) action = h("a", { href: `https://github.com/${p.repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, "Get it on GitHub");
-        else if (p.id === "disk-usage" && cmp === -1 && state.plugins.mediaUpdater)
+        if (canInstall && (!p.installed || cmp === -1))
+            action = button(state.installRun?.running ? "Updating…" : p.installed ? "Update" : "Install", () => runInstallAll(p.installer, p.installed ? "Update" : "Install"),
+                { kind: "primary", disabled: state.admin !== true || busy });
+        else if (!p.installed) action = h("a", { href: `https://github.com/${p.repo}/releases`, target: "_blank", rel: "noopener noreferrer" }, "Get it on GitHub");
+        else if (p.id === "disk-usage" && cmp === -1 && latest?.source === "release" && state.plugins.mediaUpdater)
             action = button(state.pluginInstalling === p.id ? "Installing…" : "Install update", () => installMediaManager(latest.tag.slice(1)),
                 { kind: "primary", disabled: state.admin !== true || !!state.pluginInstalling });
         else if (p.id === "cockpit-system")
@@ -590,24 +646,30 @@ function pluginsPage() {
             h("td", {}, h("div", { class: "name" }, p.name),
                 h("div", { class: "sub" }, h("a", { href: `https://github.com/${p.repo}`, target: "_blank", rel: "noopener noreferrer" }, p.repo))),
             h("td", {}, p.installed ? badge(p.version || "Version unknown", p.version ? "" : "warn") : h("span", { class: "sub" }, "Not installed")),
-            h("td", {}, latestText),
+            h("td", {}, latestText, detail),
             h("td", { class: "act" }, action));
     };
-    return [title("Plugins", "Cockpit plugins from this collection: installed versions and GitHub releases."),
+    const outdated = list.filter(p => {
+        const latest = state.pluginLatest[p.id];
+        return !p.installed || (p.version && latest?.tag && SYS.compareVersions(p.version.replace(/-local$/, ""), latest.tag) < 0);
+    }).length;
+    return [title("Plugins", "Cockpit plugins from this collection: installed versions, and the newest version on GitHub."),
         state.pluginsError ? banner("bad", `Could not list installed plugins: ${state.pluginsError}`) : null,
+        installRunPanel(),
         h("div", { class: "panel" },
             h("div", { class: "panel-title" }, "Installed plugins", h("span", { class: "spacer" }),
-                button(state.pluginsBusy ? "Checking…" : "Check for updates", checkPluginReleases, { disabled: state.pluginsBusy })),
+                button(state.pluginsBusy ? "Checking…" : "Check for updates", checkPluginReleases, { disabled: state.pluginsBusy || busy }),
+                canInstall ? button(state.pluginsChecked && outdated === 0 ? "Reinstall all" : "Update all", () => runInstallAll(null, "Update all"),
+                    { kind: "primary", disabled: state.admin !== true || busy }) : null),
             !state.plugins && !state.pluginsError ? h("div", { class: "panel-body" }, "Loading…")
                 : h("table", { class: "grid" },
-                    h("thead", {}, h("tr", {}, h("th", {}, "Plugin"), h("th", {}, "Installed"), h("th", {}, "Latest release"), h("th", {}, ""))),
+                    h("thead", {}, h("tr", {}, h("th", {}, "Plugin"), h("th", {}, "Installed"), h("th", {}, "Latest"), h("th", {}, ""))),
                     h("tbody", {}, list.map(row)))),
         otherPluginsPanel(),
-        state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed) && !state.plugins.mediaUpdater
-            ? banner("info", "Media Manager updates need its update helper at /usr/local/sbin/cockpit-media-manager-update. See the Media Manager README for the managed installation layout.") : null,
-        state.admin !== true && state.plugins?.plugins.some(p => p.id === "disk-usage" && p.installed)
-            ? banner("warn", "Turn on administrative access in Cockpit's top bar to install Media Manager updates.") : null,
-        h("p", { class: "help" }, "Media Manager is updated here. System, Storage Console and Cloud Sync are updated from their own Settings, which check each release's SHA256SUMS, back up the current files and ask for confirmation. Checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
+        state.plugins && !canInstall
+            ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
+        state.admin !== true && canInstall ? banner("warn", "Turn on administrative access in Cockpit's top bar to install updates.") : null,
+        h("p", { class: "help" }, "Update and Update all run the installer as an administrator: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
 }
 
 const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, plugins: pluginsPage, settings: settingsPage };
