@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.6";
+const VERSION = "0.2.7";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -133,14 +133,14 @@ async function checkGithub() {
 function updateFromGithub() {
     const tag = state.github?.tag;
     if (state.installType !== "user" || !tag || SYS.compareVersions(VERSION, tag) !== -1) return;
-    modal("Update System from GitHub", [
-        h("p", {}, `Install ${tag} from the public rzv1dk/cockpit-system release? Downloaded files are checked against SHA256SUMS over HTTPS, but are not independently signed.`),
+    modal("Update Settings from GitHub", [
+        h("p", {}, `Install ${tag} from the public rzv1dk/cockpit-settings release? Downloaded files are checked against SHA256SUMS over HTTPS, but are not independently signed.`),
         banner("warn", "Only continue if you trust this GitHub repository: the updated helper runs with administrative privileges. Existing helper and interface files are backed up. Keep this page open until the update completes. If an update fails partway, the helper and interface may temporarily have different versions. A scheduled job starting while the helper is replaced may be skipped."),
     ], "Install update", async () => {
         state.busy = true; render();
         try {
             await SYS.updateFromGithub(tag);
-            toast("System updated; reloading.");
+            toast("Settings updated; reloading.");
             window.location.reload();
         } finally { state.busy = false; render() }
     });
@@ -198,7 +198,7 @@ function showLog(entry) {
     update();
 }
 function clearLogs() {
-    modal("Clear logs and history", h("p", {}, "Permanently delete all System plugin log files and their history records? Package settings, schedules and the release preflight are kept. Clearing is refused while an operation is running."),
+    modal("Clear logs and history", h("p", {}, "Permanently delete all Settings plugin log files and their history records? Package settings, schedules and the release preflight are kept. Clearing is refused while an operation is running."),
         "Clear logs", async () => {
             const r = await SYS.clear();
             toast(`Removed ${r.removed} log and history files.`);
@@ -241,12 +241,12 @@ function scheduleEnable() {
     modal("Configure daily package updates", [
         h("label", {}, "Time (server local time) ", time),
         h("p", {}, "Runs apt-get update and apt-get upgrade daily."),
-        duplicate ? banner("warn", `Another automatic patch timer is active. Schedules may overlap${state.data?.legacyPatchTimer === "active" ? `, and ${state.data.otherPatcherName || "the other patch job"} may reboot this server` : ""}. The System plugin does not disable it.`) : null,
+        duplicate ? banner("warn", `Another automatic patch timer is active. Schedules may overlap${state.data?.legacyPatchTimer === "active" ? `, and ${state.data.otherPatcherName || "the other patch job"} may reboot this server` : ""}. The Settings plugin does not disable it.`) : null,
         state.data?.cron !== "active" ? banner("warn", "Cron is not running, so this schedule will not run until cron is started separately.") : null,
     ], "Save schedule", async () => { await SYS.schedule("enable", time.value); toast("Daily schedule saved."); await refresh() });
 }
 function scheduleDisable() {
-    modal("Disable System schedule", h("p", {}, "Disable only the System plugin schedule? Shared cron and other update timers are unchanged."),
+    modal("Disable Settings schedule", h("p", {}, "Disable only the Settings plugin schedule? Shared cron and other update timers are unchanged."),
         "Disable schedule", async () => { await SYS.schedule("disable"); toast("Daily schedule disabled."); await refresh() });
 }
 function title(name, description) {
@@ -255,8 +255,8 @@ function title(name, description) {
 function warnings(d) {
     return [
         d && d.version !== VERSION ? banner("bad", `The privileged helper (${d.version || "unknown"}) and web interface (${VERSION}) do not match. Updating operations are disabled until the versions match; use Settings to retry the GitHub update or inspect backups.`) : null,
-        d?.legacyPatchTimer === "active" ? banner("warn", `${d.otherPatcherName || "Another patch job"} is active. It is separate from the System plugin and may reboot this server. Enabling another schedule can duplicate updates.`) : null,
-        d?.rebootRequired ? banner("warn", "A package has requested a reboot. The System plugin does not reboot automatically for routine package updates.") : null,
+        d?.legacyPatchTimer === "active" ? banner("warn", `${d.otherPatcherName || "Another patch job"} is active. It is separate from the Settings plugin and may reboot this server. Enabling another schedule can duplicate updates.`) : null,
+        d?.rebootRequired ? banner("warn", "A package has requested a reboot. The Settings plugin does not reboot automatically for routine package updates.") : null,
         d?.running ? banner("info", `Operation running: ${d.running.action}. Open Logs to review its output.`) : null,
         d?.history?.some(r => r.status === "interrupted") ? banner("bad", "A previous operation was interrupted. Inspect its log and package state before retrying.") : null,
     ];
@@ -347,7 +347,7 @@ function overview(d) {
         panel("System", h("p", {}, d.os.name, ` · ${d.os.host}`),
             h("p", {}, "Cron: ", badge(d.cron === "active" ? "Running" : "Not running", d.cron === "active" ? "ok" : "bad"),
                 ` · starts at boot: ${d.cronEnabled === "enabled" ? "yes" : "no"}`),
-            h("p", {}, "System plugin schedule: ", badge(d.schedule.enabled ? `Daily ${d.schedule.time}` : "Disabled", d.schedule.enabled ? "ok" : "")),
+            h("p", {}, "Settings plugin schedule: ", badge(d.schedule.enabled ? `Daily ${d.schedule.time}` : "Disabled", d.schedule.enabled ? "ok" : "")),
             h("p", { class: "help" }, "Routine updates use apt-get upgrade without package removals. Release upgrades are separate and are never scheduled.")),
         extractPanel(d), packageSummary(), releaseSummary()];
 }
@@ -383,14 +383,14 @@ function release(d) {
             h("p", { class: "help" }, "Only the next release offered by the official tool is supported; reaching a later version may require multiple upgrades. Preflight does not verify backups, predict release-upgrade package removals, validate third-party repositories or guarantee upgrade success."))];
 }
 function schedulePage(d) {
-    return [title("Automatic Updates", "Manage the System plugin schedule without changing other schedulers."), warnings(d),
+    return [title("Automatic Updates", "Manage the Settings plugin schedule without changing other schedulers."), warnings(d),
         updateScheduleSummary(d),
         panel("Daily schedule", d.schedule.error ? banner("bad", d.schedule.error) : null,
             h("p", {}, d.schedule.enabled ? `Enabled daily at ${d.schedule.time} (server time).` : "Disabled."),
             h("div", { class: "row mt" },
                 button(d.schedule.enabled ? "Change schedule" : "Enable schedule", scheduleEnable, { disabled: d.version !== VERSION || !["debian", "ubuntu"].includes(d.os.id) || state.busy || !!d.schedule.error }),
                 d.schedule.enabled ? button("Disable schedule", scheduleDisable, { disabled: d.version !== VERSION || state.busy }) : null),
-            h("p", { class: "help" }, "Uses its own /etc/cron.d/cockpit-system entry. Shared cron and all other update timers are left unchanged. Routine scheduled updates do not intentionally reboot."))];
+            h("p", { class: "help" }, "Uses its own /etc/cron.d/cockpit-settings entry. Shared cron and all other update timers are left unchanged. Routine scheduled updates do not intentionally reboot."))];
 }
 function logsPage(d) {
     return [title("Logs", "Review package and preflight output."), warnings(d),
@@ -436,7 +436,7 @@ function webRedirectPanel(d) {
     return panel("Cockpit web access",
         h("p", {}, "Use Cockpit without adding :9090 to the URL. Traffic on TCP 80 and 443 is redirected to Cockpit; Cockpit handles HTTP-to-HTTPS and keeps using its existing certificate."),
         h("p", {}, redirect ? (redirect.active ? "Redirect active." : redirect.enabled ? "Enabled at boot; redirect is not active." : "Redirect disabled.")
-            : d.version === VERSION ? "Checking redirect status…" : "The matching System helper is required."),
+            : d.version === VERSION ? "Checking redirect status…" : "The matching Settings helper is required."),
         error ? banner("bad", error) : null,
         h("div", { class: "row" },
             redirect && !redirect.active && !error ? button(redirect.enabled ? "Restore redirect" : "Enable redirect",
@@ -454,7 +454,7 @@ function settingsPage(d) {
         : cmp === 0 ? `Installed version matches GitHub release ${state.github.tag}.`
         : `Installed version is newer than GitHub release ${state.github.tag}.`;
     return [title("Settings", "Cockpit web access, version information and GitHub updates."), warnings(d), webRedirectPanel(d),
-        panel("System web interface and helper",
+        panel("Settings web interface and helper",
             h("p", {}, `Interface version: ${VERSION_LABEL} · Helper version: ${d.version || "unknown"}`),
             h("p", {}, message),
             h("div", { class: "row" },
@@ -463,9 +463,9 @@ function settingsPage(d) {
                     disabled: cmp !== -1 || state.githubBusy || state.busy || !!d.running }) : null),
             state.installType === "manual" || state.installType === "unknown"
                 ? h("p", { class: "help" }, "Update system-wide or custom installations using their original installation method. ",
-                    h("a", { href: "https://github.com/rzv1dk/cockpit-system/releases", target: "_blank", rel: "noopener noreferrer" }, "GitHub releases"))
+                    h("a", { href: "https://github.com/rzv1dk/cockpit-settings/releases", target: "_blank", rel: "noopener noreferrer" }, "GitHub releases"))
                 : null,
-            h("p", { class: "help" }, "Only newer published releases from rzv1dk/cockpit-system are offered. Updates verify SHA256SUMS over HTTPS, back up both components, and require confirmation. Checksums are not independent signatures."))];
+            h("p", { class: "help" }, "Only newer published releases from rzv1dk/cockpit-settings are offered. Updates verify SHA256SUMS over HTTPS, back up both components, and require confirmation. Checksums are not independent signatures."))];
 }
 /* ---------- Plugins: every Cockpit plugin from this collection in one place ---------- */
 async function loadPlugins() {
@@ -496,7 +496,7 @@ const REMOVE_NOTES = {
     "storage-console": "Its pages are deleted (with its package, where it was installed with apt). Users, groups, shares, NFS exports and services are not changed.",
     "cloud-sync": "Its pages and their update backups are deleted. Its jobs, schedules, credentials and job runner are kept, so scheduled jobs keep running.",
     "tailscale": "Its pages are deleted. Tailscale itself keeps running, with its login and settings unchanged.",
-    "system": "Its pages, helper and daily update schedule are deleted, and this page closes. Its logs and settings are kept. To get it back, run the installer from the command line.",
+    "settings": "Its pages, helper and daily update schedule are deleted, and this page closes. Its logs and settings are kept. To get it back, run the installer from the command line.",
 };
 
 /* Install, update or remove with install-all.sh, showing its output. only: one plugin, or all. */
@@ -635,7 +635,7 @@ function cockpitPagesPanel() {
                             h("div", { class: "sub" }, "Can't be removed separately"))
                         : button("Remove", () => void removeCockpitPage(page), { kind: "danger", disabled: busy }))))))),
         h("div", { class: "panel-body" }, h("p", { class: "help" },
-            "Disable hides a page from Cockpit for every account without deleting anything; Enable brings it back. Remove deletes it: pages from an Ubuntu package are removed with apt after showing what it will remove. Built-in pages can be disabled but not removed, and Overview and System always stay enabled.")));
+            "Disable hides a page from Cockpit for every account without deleting anything; Enable brings it back. Remove deletes it: pages from an Ubuntu package are removed with apt after showing what it will remove. Built-in pages can be disabled but not removed, and Overview and Settings always stay enabled.")));
 }
 
 function installRunPanel() {
@@ -765,7 +765,7 @@ function pluginsPage() {
         else if (p.id === "disk-usage" && cmp === -1 && latest?.source === "release" && state.plugins.mediaUpdater)
             action = button(state.pluginInstalling === p.id ? "Installing…" : "Install update", () => installMediaManager(latest.tag.slice(1)),
                 { kind: "primary", disabled: state.admin !== true || !!state.pluginInstalling });
-        else if (p.id === "cockpit-system")
+        else if (p.id === "cockpit-settings")
             action = h("a", { href: "#/settings", onclick: e => { e.preventDefault(); cockpit.location.go(["settings"]) } },
                 cmp === -1 ? "Update in Settings" : "Settings");
         else action = h("a", { href: p.open, onclick: jump(p.open) }, cmp === -1 ? `Update in ${p.name}` : `Open ${p.name}`);
@@ -796,7 +796,7 @@ function pluginsPage() {
         cockpitPagesPanel(),
         otherPluginsPanel(),
         state.plugins && !canInstall
-            ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
+            ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-settings/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
         state.admin !== true && canInstall ? banner("warn", "Turn on administrative access in Cockpit's top bar to install updates.") : null,
         h("p", { class: "help" }, "Install, Update, Update all and Remove run the installer as an administrator, and every run's output is kept in Logs: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Remove keeps settings and data too. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
 }
@@ -810,12 +810,12 @@ function render() {
     if (!root) return;
     let body;
     if (state.page === "plugins") body = pluginsPage();
-    else if (state.admin !== true) body = [title("System", "Administrative access is required."), banner("warn", "Turn on administrative access in Cockpit's top bar to manage updates.")];
-    else if (!state.data) body = [title("System", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
+    else if (state.admin !== true) body = [title("Settings", "Administrative access is required."), banner("warn", "Turn on administrative access in Cockpit's top bar to manage updates.")];
+    else if (!state.data) body = [title("Settings", "Loading system information."), state.error ? banner("bad", state.error) : h("p", {}, "Loading…")];
     else body = [state.error ? banner("bad", state.error) : null, (pages[state.page] || overview)(state.data)];
     root.replaceChildren(
-        h("header", { class: "topbar" }, h("div", { class: "brand", title: `System ${VERSION_LABEL}` },
-            h("span", { class: "logo" }, icon("logo")), "System", h("span", { class: "sub" }, `v${VERSION_LABEL}`)),
+        h("header", { class: "topbar" }, h("div", { class: "brand", title: `Settings ${VERSION_LABEL}` },
+            h("span", { class: "logo" }, icon("logo")), "Settings", h("span", { class: "sub" }, `v${VERSION_LABEL}`)),
             h("span", { class: "spacer" }),
             state.admin === false
                 ? h("span", { class: "chip warn", title: "Turn on administrative access in Cockpit's top bar" }, icon("lock"), "Limited access")

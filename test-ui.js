@@ -8,7 +8,7 @@ let failApply=false;
 const cockpit={spawn:(args,opts)=>{
     args=Array.from(args);calls.push({args,opts});
     if(args.includes("prepare"))return Promise.resolve('{"stage":"stage_unsafe"}');
-    if(args.includes("self-update"))return Promise.resolve('{"version":"0.1.2","backup":"/var/lib/cockpit-system/backups/test","already":false}');
+    if(args.includes("self-update"))return Promise.resolve('{"version":"0.1.2","backup":"/var/lib/cockpit-settings/backups/test","already":false}');
     if(args.includes("apply"))return failApply?Promise.reject(new Error("simulated failure")):Promise.resolve('{"version":"0.1.2","backup":"/home/test/backups/test"}');
     if(["extract","configuration"].includes(args.at(-1)))return Promise.resolve('{"name":"system-extract-test.tar.gz","path":"/home/tester/system-extracts/system-extract-test.tar.gz","size":2048}');
     return Promise.resolve("{}");
@@ -21,9 +21,9 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
 (async()=>{
     const SYS=vm.runInContext("SYS",ctx);
     await SYS.extract();
-    assert.deepStrictEqual(calls.at(-1).args,["/usr/local/sbin/cockpit-system-runner","extract"]);
+    assert.deepStrictEqual(calls.at(-1).args,["/usr/local/sbin/cockpit-settings-runner","extract"]);
     await SYS.extract(true);
-    assert.deepStrictEqual(calls.at(-1).args,["/usr/local/sbin/cockpit-system-runner","configuration"]);
+    assert.deepStrictEqual(calls.at(-1).args,["/usr/local/sbin/cockpit-settings-runner","configuration"]);
     assert.strictEqual(calls.at(-1).opts.superuser,undefined);
     assert.throws(()=>SYS.start("release","unsafe"),/Invalid target/);
     assert.throws(()=>SYS.schedule("enable","25:70"),/valid/);
@@ -37,7 +37,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     cockpit.spawn=(args,opts)=>{
         args=Array.from(args);calls.push({args,opts});
         if(args.includes("prepare"))return Promise.resolve('{"stage":"stage-abcd","version":"0.1.2"}');
-        if(args.includes("self-update"))return Promise.resolve('{"version":"0.1.2","backup":"/var/lib/cockpit-system/backups/test","already":false}');
+        if(args.includes("self-update"))return Promise.resolve('{"version":"0.1.2","backup":"/var/lib/cockpit-settings/backups/test","already":false}');
         if(args.includes("apply"))return failApply?Promise.reject(new Error("simulated failure")):Promise.resolve('{"version":"0.1.2","backup":"/home/test/backups/test"}');
         return Promise.resolve("{}");
     };
@@ -53,7 +53,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     let captured,started=[];
     ctx.capture=(...a)=>{captured=a};ctx.start=(...a)=>{started.push(a);return Promise.resolve()};
     vm.runInContext('modal=(...a)=>capture(...a); SYS.start=(...a)=>start(...a); refresh=async()=>{}; toast=()=>{}; render=()=>{};',ctx);
-    ctx.d={version:"0.2.6",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
+    ctx.d={version:"0.2.7",os:{id:"ubuntu",version:"26.04",name:"Ubuntu",host:"test"},cron:"active",cronEnabled:"enabled",schedule:{enabled:false,time:"02:30"},preflight:{ready:true,fresh:true,target:"26.10",os:{version:"26.04",host:"test"},errors:[],warnings:[]},running:null,releaseTool:true};
     let page=vm.runInContext("release(d)",ctx);
     let button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Start Ubuntu release upgrade"));
     assert(button&&!button.disabled);
@@ -82,14 +82,14 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("1 package update"))&&words(page).includes("example")&&words(page).some(x=>x.includes("not upgraded")));
     page=vm.runInContext("releaseSummary()",ctx);
     assert(words(page).some(x=>x.includes("Release 13")));
-    vm.runInContext('state.github={tag:"v0.2.7"};state.installType="manual";d.running=null',ctx);
+    vm.runInContext('state.github={tag:"v0.2.8"};state.installType="manual";d.running=null',ctx);
     assert(!nodes(vm.runInContext("settingsPage(d)",ctx)).some(n=>n.tag==="button"&&words(n).includes("Update from GitHub")));
     vm.runInContext('state.installType="user"',ctx);
     page=vm.runInContext("settingsPage(d)",ctx);
     button=nodes(page).find(n=>n.tag==="button"&&words(n).includes("Update from GitHub"));
     assert(button&&!button.disabled);
     button.events.click();
-    assert(captured[0]==="Update System from GitHub"&&started.length===1);
+    assert(captured[0]==="Update Settings from GitHub"&&started.length===1);
     vm.runInContext('state.data=d;state.extractResult={path:"/tmp/system-extract-test.tar.gz",name:"system-extract-test.tar.gz",size:2048};state.extractBusy=false;state.extractDownloading=false;',ctx);
     page=vm.runInContext("overview(d)",ctx);
     assert(words(page).includes("Generate and download system extract"));
@@ -115,9 +115,9 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(words(page).some(x=>x.includes("2.0 KiB")));
     // Plugins page: versions, release comparison and the Media Manager update path.
     vm.runInContext(`state.admin=true; state.plugins={mediaUpdater:true,plugins:SYS.PLUGINS.map(p=>({...p,installed:p.id!=="cloud-sync",
-        version:{"storage-console":"0.2.22","cockpit-system":"0.1.10","disk-usage":"1.1.0"}[p.id]||null,path:"/x"}))};
+        version:{"storage-console":"0.2.22","cockpit-settings":"0.1.10","disk-usage":"1.1.0"}[p.id]||null,path:"/x"}))};
         state.pluginsChecked=true; state.pluginLatest={"storage-console":{tag:"v0.2.22",source:"release"},"cloud-sync":{tag:"v1.2.0",source:"release"},
-        "cockpit-system":{tag:"v0.1.11",source:"release"},"disk-usage":{tag:"v1.2.0",source:"release"}};`,ctx);
+        "cockpit-settings":{tag:"v0.1.11",source:"release"},"disk-usage":{tag:"v1.2.0",source:"release"}};`,ctx);
     page=vm.runInContext("pluginsPage()",ctx);
     const text=words(page).join(" ");
     for (const expected of ["Up to date (v0.2.22)","Not installed","Update in Settings","Update available: v1.2.0","Get it on GitHub"])
@@ -138,7 +138,7 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
     assert(!nodes(page).some(n=>n.tag==="button"&&words(n).includes("Install update")), "no install without the helper");
     // With the installer helper: the newest of release and main branch, Update and Update all.
     vm.runInContext(`state.plugins.installAll=true; state.pluginLatest={"storage-console":{tag:"v0.2.23",source:"main",release:"v0.2.22",main:"v0.2.23"},
-        "cloud-sync":{tag:"v1.2.0",source:"main",release:"v1.1.5",main:"v1.2.0"},"cockpit-system":{tag:"v0.1.10",source:"release",release:"v0.1.10",main:"v0.1.10"},
+        "cloud-sync":{tag:"v1.2.0",source:"main",release:"v1.1.5",main:"v1.2.0"},"cockpit-settings":{tag:"v0.1.10",source:"release",release:"v0.1.10",main:"v0.1.10"},
         "disk-usage":{tag:"v2.3.0",source:"main",release:"v1.0.1",main:"v2.3.0"}};`,ctx);
     page=vm.runInContext("pluginsPage()",ctx);
     const newest=words(page).join(" ");
@@ -258,9 +258,9 @@ const words=n=>Array.isArray(n)?n.flatMap(words):n instanceof N?n.children.flatM
         assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-plugins-update","--user","tester","--remove","cloud-sync"]);
         assert.throws(()=>main.SYS.installAll("tester",null,()=>{},true),/Choose a plugin/);
         await main.SYS.setPageEnabled("tester","my-tool",false);
-        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-system-runner","disable-page","tester","my-tool"]);
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-settings-runner","disable-page","tester","my-tool"]);
         await main.SYS.setPageEnabled("tester","my-tool",true);
-        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-system-runner","enable-page","tester","my-tool"]);
+        assert.deepStrictEqual(mainCalls.at(-1)[0],["/usr/local/sbin/cockpit-settings-runner","enable-page","tester","my-tool"]);
         await assert.rejects(main.SYS.setPageEnabled("tester","../x",true),/Invalid page name/);
     }
     console.log("UI package/release display, update confirmation, release gates, system extract, plugin updates and safe Cockpit command tests passed.");

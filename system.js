@@ -1,7 +1,7 @@
 "use strict";
 
 const SYS = (() => {
-    const RUNNER = "/usr/local/sbin/cockpit-system-runner";
+    const RUNNER = "/usr/local/sbin/cockpit-settings-runner";
     function run(argv, admin = true) {
         return new Promise((resolve, reject) => {
             const p = cockpit.spawn(argv, { ...(admin ? { superuser: "require" } : {}), err: "message" });
@@ -11,7 +11,7 @@ const SYS = (() => {
     const status = async () => JSON.parse(await run([RUNNER, "status"]));
     const updates = async () => JSON.parse(await run([RUNNER, "updates"]));
     const releaseAvailability = async () => JSON.parse(await run([RUNNER, "release-availability"]));
-    async function githubLatest(repo = "rzv1dk/cockpit-system") {
+    async function githubLatest(repo = "rzv1dk/cockpit-settings") {
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error("Invalid repository.");
         const out = await run(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "20",
             "--proto", "=https", "--proto-redir", "=https",
@@ -30,10 +30,10 @@ const SYS = (() => {
         }
         return 0;
     }
-    const installationScript = `active=$(LC_ALL=C cockpit-bridge --packages | sed -nE 's/^cockpit-system[[:space:]]{2,}.*[[:space:]]{2,}(\\/.*)$/\\1/p') || exit 1
+    const installationScript = `active=$(LC_ALL=C cockpit-bridge --packages | sed -nE 's/^cockpit-settings[[:space:]]{2,}.*[[:space:]]{2,}(\\/.*)$/\\1/p') || exit 1
 data_home="\${XDG_DATA_HOME:-$HOME/.local/share}"
 case "$data_home" in /*) ;; *) data_home="$HOME/.local/share";; esac
-dest="$data_home/cockpit/cockpit-system"
+dest="$data_home/cockpit/cockpit-settings"
 `;
     const installation = () => run(["sh", "-c", installationScript + `
 if [ -z "$active" ]; then echo unknown
@@ -74,9 +74,9 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
     const start = (action, target = "") => {
         if (!["update", "upgrade", "preview", "preflight", "release"].includes(action)) throw new Error("Invalid operation.");
         if (action === "release" && !/^\d{2}\.\d{2}$/.test(target)) throw new Error("Invalid target release.");
-        const unit = `cockpit-system-${action}-${Date.now()}`;
+        const unit = `cockpit-settings-${action}-${Date.now()}`;
         return run(["systemd-run", "--quiet", "--no-block", "--collect", `--unit=${unit}`,
-            `--description=Cockpit System ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
+            `--description=Cockpit Settings ${action}`, RUNNER, action, ...(action === "release" ? [target] : [])]);
     };
     /* The Cockpit plugins this page manages: Cockpit package name, GitHub repository and
        where each keeps its version. Updates for the others are made in their own Settings. */
@@ -87,8 +87,8 @@ exec /usr/bin/python3 "$dest/updater.py" "$@"`;
           versionFile: "src/app.js", installer: "storage-console" },
         { id: "cloud-sync", name: "Cloud Sync", repo: "rzv1dk/cockpit-cloud-sync", open: "/cloud-sync/settings",
           versionFile: "VERSION", installer: "cloud-sync" },
-        { id: "cockpit-system", name: "System", repo: "rzv1dk/cockpit-system", open: "/cockpit-system/settings",
-          versionFile: "VERSION", installer: "system" },
+        { id: "cockpit-settings", name: "Settings", repo: "rzv1dk/cockpit-settings", open: "/cockpit-settings/settings",
+          versionFile: "VERSION", installer: "settings" },
         { id: "disk-usage", name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", open: "/disk-usage/settings",
           versionFile: "payload/VERSION", installer: "media-manager" },
         { id: "tailscale", name: "Tailscale", repo: "rzv1dk/cockpit-tailscale", open: "/tailscale/settings",

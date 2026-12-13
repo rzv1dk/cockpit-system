@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Privileged Cockpit System runner. All managed files are confined to its own paths."""
+"""Privileged Cockpit Settings runner. All managed files are confined to its own paths."""
 import datetime
 import fcntl
 import grp
@@ -23,19 +23,19 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-STATE = Path("/var/lib/cockpit-system")
-LOGS = Path("/var/log/cockpit-system")
-RUN = Path("/run/cockpit-system")
-CRON = Path("/etc/cron.d/cockpit-system")
-OTHER_PATCHER = Path("/etc/cockpit-system/other-patcher.json")
-RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.2.6"
-WEB_UNIT = "cockpit-system-web-redirect.service"
+STATE = Path("/var/lib/cockpit-settings")
+LOGS = Path("/var/log/cockpit-settings")
+RUN = Path("/run/cockpit-settings")
+CRON = Path("/etc/cron.d/cockpit-settings")
+OTHER_PATCHER = Path("/etc/cockpit-settings/other-patcher.json")
+RUNNER = "/usr/local/sbin/cockpit-settings-runner"
+VERSION = "0.2.7"
+WEB_UNIT = "cockpit-settings-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
-WEB_TABLE = "cockpit_system_web"
-WEB_MARKER = "Managed by Cockpit System"
+WEB_TABLE = "cockpit_settings_web"
+WEB_MARKER = "Managed by Cockpit Settings"
 WEB_SERVICE = f"""[Unit]
-Description=Cockpit System standard web ports
+Description=Cockpit Settings standard web ports
 After=nftables.service cockpit.socket
 PartOf=nftables.service
 Wants=cockpit.socket
@@ -55,8 +55,8 @@ add chain inet {WEB_TABLE} output {{ type nat hook output priority -110; policy 
 add rule inet {WEB_TABLE} prerouting fib daddr type local tcp dport {{ 80, 443 }} redirect to :9090
 add rule inet {WEB_TABLE} output fib daddr type local tcp dport {{ 80, 443 }} redirect to :9090
 """
-GITHUB_REPO = "rzv1dk/cockpit-system"
-HEADER = "# Managed by Cockpit System. Package updates only.\n"
+GITHUB_REPO = "rzv1dk/cockpit-settings"
+HEADER = "# Managed by Cockpit Settings. Package updates only.\n"
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 TARGET = re.compile(r"^\d{2}\.\d{2}$")
@@ -114,7 +114,7 @@ def schedule_info():
     text = CRON.read_text()
     m = CRON_RE.fullmatch(text)
     if not m or int(m[1]) > 59 or int(m[2]) > 23:
-        return {"enabled": False, "error": "Schedule file is not an unmodified Cockpit System schedule."}
+        return {"enabled": False, "error": "Schedule file is not an unmodified Cockpit Settings schedule."}
     return {"enabled": True, "time": f"{int(m[2]):02d}:{int(m[1]):02d}"}
 
 def schedule(action, value=""):
@@ -135,7 +135,7 @@ def schedule(action, value=""):
     hh, mm = TIME.fullmatch(value).groups()
     content = HEADER + "SHELL=/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n" + \
         f"{int(mm)} {int(hh)} * * * root {RUNNER} scheduled\n"
-    fd, name = tempfile.mkstemp(prefix=".cockpit-system-", dir=CRON.parent)
+    fd, name = tempfile.mkstemp(prefix=".cockpit-settings-", dir=CRON.parent)
     try:
         with os.fdopen(fd, "w") as f:
             f.write(content)
@@ -193,12 +193,12 @@ def web_table_status():
 
 def web_status():
     if WEB_PATH.is_symlink() or (WEB_PATH.exists() and WEB_PATH.read_text() != WEB_SERVICE):
-        return {"enabled": False, "error": f"{WEB_UNIT} already exists and is not managed by System."}
+        return {"enabled": False, "error": f"{WEB_UNIT} already exists and is not managed by Settings."}
     enabled = systemctl("is-enabled", WEB_UNIT) == "enabled" if WEB_PATH.exists() else False
     try:
         table = web_table_status()
         if table == "foreign":
-            raise RuntimeError(f"Firewall table {WEB_TABLE} already exists and is not managed by System.")
+            raise RuntimeError(f"Firewall table {WEB_TABLE} already exists and is not managed by Settings.")
         return {"enabled": enabled, "active": table == "active", "configured": WEB_PATH.exists()}
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         return {"enabled": enabled, "configured": WEB_PATH.exists(), "error": str(error)}
@@ -314,7 +314,7 @@ def status():
             "legacyPatchTimer": legacy["state"], "otherPatcherName": other["name"] if other else None,
             "aptDailyTimer": apt["state"],
             "updateSchedules": [
-                {"name": "System daily updates", "state": "active" if next_run else "inactive", "next": next_run,
+                {"name": "Settings daily updates", "state": "active" if next_run else "inactive", "next": next_run,
                  "last": last.get("started"), "result": last.get("status"), "reboot": "No automatic reboot"},
                 *([{"name": other["name"], **legacy, "reboot": "May reboot; controlled by that job"}] if other else []),
                 {"name": "APT unattended upgrades", **apt, "reboot": apt_reboot if reboot == "loaded" else "Unknown"},
@@ -334,7 +334,7 @@ def take_lock():
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        raise RuntimeError("Another Cockpit System operation is running.")
+        raise RuntimeError("Another Cockpit Settings operation is running.")
     return fd
 
 def execute(args, log, timeout=None):
@@ -377,7 +377,7 @@ def https_bytes(url, limit, timeout=20):
     if urllib.parse.urlparse(url).scheme != "https":
         raise RuntimeError("Only HTTPS URLs are allowed.")
     opener = urllib.request.build_opener(HTTPSRedirect)
-    req = urllib.request.Request(url, headers={"User-Agent": "cockpit-system"})
+    req = urllib.request.Request(url, headers={"User-Agent": "cockpit-settings"})
     with opener.open(req, timeout=timeout) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
@@ -419,7 +419,7 @@ def release_availability():
 def release_archive(tag):
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise RuntimeError("Invalid GitHub release tag.")
-    asset = f"cockpit-system-{tag}.tar.gz"
+    asset = f"cockpit-settings-{tag}.tar.gz"
     base = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/"
     checksums = https_bytes(base + "SHA256SUMS", 128 * 1024, 30).decode("ascii", "strict")
     match = re.search(r"(?m)^([0-9a-fA-F]{64}) [ *]" + re.escape(asset) + r"$", checksums)
@@ -433,16 +433,16 @@ def release_archive(tag):
     if len(raw) > 8 * 1024 * 1024:
         raise RuntimeError("Release archive is too large.")
     expected = {"app.js", "system.js", "app.css", "index.html", "manifest.json",
-                "README.md", "VERSION", "updater.py", "cockpit-system-runner"}
+                "README.md", "VERSION", "updater.py", "cockpit-settings-runner"}
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
         for member in tf.getmembers():
             name = member.name.rstrip("/")
-            if name == "cockpit-system" and member.isdir():
+            if name == "cockpit-settings" and member.isdir():
                 continue
-            if not name.startswith("cockpit-system/") or not member.isfile():
+            if not name.startswith("cockpit-settings/") or not member.isfile():
                 raise RuntimeError("Unexpected file in release archive.")
-            short = name.removeprefix("cockpit-system/")
+            short = name.removeprefix("cockpit-settings/")
             if short not in expected or short in files or member.size > 2 * 1024 * 1024:
                 raise RuntimeError("Invalid or duplicate release file.")
             files[short] = tf.extractfile(member).read()
@@ -458,8 +458,8 @@ def self_update(tag):
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or version(tag[1:]) < version(VERSION):
         raise RuntimeError("GitHub release cannot be older than the installed helper.")
     files = release_archive(tag)
-    source = files["cockpit-system-runner"]
-    compile(source, "cockpit-system-runner", "exec")
+    source = files["cockpit-settings-runner"]
+    compile(source, "cockpit-settings-runner", "exec")
     if not re.search(rb'(?m)^VERSION = "' + re.escape(tag[1:].encode()) + rb'"$', source):
         raise RuntimeError("Release helper version does not match the release.")
     lock = take_lock()
@@ -480,7 +480,7 @@ def self_update(tag):
         with os.fdopen(fd, "wb") as f:
             f.write(destination.read_bytes())
         os.chmod(backup, 0o600)
-        fd, temporary = tempfile.mkstemp(prefix=".cockpit-system-", dir=destination.parent)
+        fd, temporary = tempfile.mkstemp(prefix=".cockpit-settings-", dir=destination.parent)
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(source)
@@ -551,7 +551,7 @@ def job(action, target=""):
     try:
         lock = take_lock()
     except RuntimeError as e:
-        if str(e) != "Another Cockpit System operation is running.":
+        if str(e) != "Another Cockpit Settings operation is running.":
             raise
         record.update(status="skipped", error=str(e), finished=datetime.datetime.now(datetime.timezone.utc).isoformat())
         write_json(LOGS / (ident + ".json"), record)
@@ -891,7 +891,7 @@ def generate_extract(detailed=False):
         digest = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
         manifest = {
             **identity,
-            "generator": "cockpit-system " + VERSION,
+            "generator": "cockpit-settings " + VERSION,
             "user": username,
             "host": host,
             "kernel": os.uname().release,
@@ -963,15 +963,18 @@ COCKPIT_SYSTEM_DIRS = (Path("/usr/local/share/cockpit"), Path("/usr/share/cockpi
 # Debian packages that are Cockpit itself: their pages can't be removed here.
 COCKPIT_CORE = {"cockpit", "cockpit-bridge", "cockpit-ws", "cockpit-system"}
 # This collection's plugins: removed with install-all.sh, which also handles their services.
-COLLECTION = {"storage-console": "storage-console", "cloud-sync": "cloud-sync", "cockpit-system": "system",
+COLLECTION = {"storage-console": "storage-console", "cloud-sync": "cloud-sync", "cockpit-settings": "settings",
+              "cockpit-system": "settings",
               "disk-usage": "media-manager", "cockpit-plugins": "media-manager", "tailscale": "tailscale"}
 PAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 OVERRIDES = Path("/etc/cockpit")
 OVERRIDE_BACKUPS = STATE / "page-overrides"
 # A condition that is never met: Cockpit (286 and newer) then doesn't load the page at all.
-DISABLED = {"path-exists": "/nonexistent/disabled-by-cockpit-system"}
-# Pages that can't be disabled: Cockpit's start page, and System, where pages are enabled again.
-KEEP_ENABLED = {"systemd", "shell", "static", "base1", "cockpit-system"}
+DISABLED = {"path-exists": "/nonexistent/disabled-by-cockpit-settings"}
+# Written by versions before the rename from Cockpit System; still recognised.
+LEGACY_DISABLED = {"path-exists": "/nonexistent/disabled-by-cockpit-system"}
+# Pages that can't be disabled: Cockpit's start page, and Settings, where pages are enabled again.
+KEEP_ENABLED = {"systemd", "shell", "static", "base1", "cockpit-settings"}
 
 
 def cockpit_account(user):
@@ -1068,7 +1071,8 @@ def page_disabled(name):
         override = json.loads(override_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         return False
-    return isinstance(override, dict) and DISABLED in (override.get("conditions") or [])
+    conditions = override.get("conditions") or [] if isinstance(override, dict) else []
+    return DISABLED in conditions or LEGACY_DISABLED in conditions
 
 
 def set_page_enabled(user, name, enabled):
@@ -1113,7 +1117,7 @@ def set_page_enabled(user, name, enabled):
     for section in ("menu", "tools", "dashboard"):
         if isinstance(manifest.get(section), dict):
             override[section] = {key: None for key in manifest[section]}
-    override["conditions"] = [*(c for c in (current.get("conditions") or []) if c != DISABLED), DISABLED]
+    override["conditions"] = [*(c for c in (current.get("conditions") or []) if c not in (DISABLED, LEGACY_DISABLED)), DISABLED]
     OVERRIDES.mkdir(parents=True, exist_ok=True)
     write_json(path, override)
     os.chmod(path, 0o644)
@@ -1190,7 +1194,7 @@ def remove_page(user, name, dry_run):
 
 
 def forget_override(name):
-    """A removed page no longer needs System's disable override."""
+    """A removed page no longer needs Settings' disable override."""
     if page_disabled(name):
         backup = OVERRIDE_BACKUPS / f"{name}.override.json"
         if backup.is_file() and not backup.is_symlink():
@@ -1198,6 +1202,82 @@ def forget_override(name):
             backup.unlink()
         else:
             override_path(name).unlink(missing_ok=True)
+
+
+# ---------- moving over from the old name, Cockpit System ----------
+LEGACY_DIRS = ((Path("/var/lib/cockpit-system"), STATE), (Path("/var/log/cockpit-system"), LOGS),
+               (Path("/etc/cockpit-system"), OTHER_PATCHER.parent))
+LEGACY_CRON = Path("/etc/cron.d/cockpit-system")
+LEGACY_RUNNER = "/usr/local/sbin/cockpit-system-runner"
+LEGACY_CRON_RE = re.compile(re.escape("# Managed by Cockpit System. Package updates only.\n")
+                            + r"SHELL=/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n"
+                            + r"(\d{1,2}) (\d{1,2}) \* \* \* root " + re.escape(LEGACY_RUNNER) + r" scheduled\n")
+LEGACY_WEB_UNIT = "cockpit-system-web-redirect.service"
+LEGACY_WEB_TABLE = "cockpit_system_web"
+
+
+def merge_folder(old, new):
+    """Move old's contents into new; files new already has are kept and the old copy is left."""
+    if old.is_symlink() or not old.is_dir():
+        return False
+    if not new.exists():
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.rename(new)
+        return True
+    for child in old.iterdir():
+        target = new / child.name
+        if child.is_dir() and not child.is_symlink() and target.is_dir():
+            merge_folder(child, target)
+        elif not target.exists():
+            child.rename(target)
+    try:
+        old.rmdir()
+    except OSError:
+        pass
+    return True
+
+
+def migrate():
+    """Carry state, schedule, web redirect and Disable overrides over from Cockpit System."""
+    done, problems = [], []
+    for old, new in LEGACY_DIRS:
+        if merge_folder(old, new):
+            done.append(f"{old} moved to {new}")
+    if LEGACY_CRON.exists() and not LEGACY_CRON.is_symlink():
+        m = LEGACY_CRON_RE.fullmatch(LEGACY_CRON.read_text())
+        if m and int(m[1]) <= 59 and int(m[2]) <= 23:
+            if not CRON.exists():
+                schedule("enable", f"{int(m[2]):02d}:{int(m[1]):02d}")
+            LEGACY_CRON.unlink()
+            done.append("daily update schedule moved")
+        else:
+            problems.append(f"{LEGACY_CRON} was changed by hand, so it was left alone")
+    old_unit = Path("/etc/systemd/system") / LEGACY_WEB_UNIT
+    if old_unit.is_file() and not old_unit.is_symlink() and LEGACY_RUNNER in old_unit.read_text():
+        try:
+            enabled = systemctl("is-enabled", LEGACY_WEB_UNIT) == "enabled"
+            subprocess.run(["systemctl", "disable", "--now", LEGACY_WEB_UNIT], env=ENV, capture_output=True, timeout=60)
+            tables = json.loads(web_command(["nft", "-j", "list", "tables"]))["nftables"]
+            if any(t.get("table", {}).get("family") == "inet" and t["table"].get("name") == LEGACY_WEB_TABLE
+                   and t["table"].get("comment") == "Managed by Cockpit System" for t in tables):
+                web_command(["nft", "delete", "table", "inet", LEGACY_WEB_TABLE])
+            old_unit.unlink()
+            web_command(["systemctl", "daemon-reload"])
+            if enabled:
+                web_redirect("enable")
+            done.append("standard web ports redirect moved")
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
+            problems.append(f"standard web ports redirect: {error}")
+    old_marker, new_marker = LEGACY_DISABLED["path-exists"], DISABLED["path-exists"]
+    if OVERRIDES.is_dir():
+        for path in sorted(OVERRIDES.glob("*.override.json")):
+            if path.is_symlink():
+                continue
+            text = path.read_text(encoding="utf-8")
+            if old_marker in text:
+                path.write_text(text.replace(old_marker, new_marker), encoding="utf-8")
+                done.append(f"{path.name} kept disabled")
+    return {"done": done, "problems": problems}
 
 
 def main(args):
@@ -1227,6 +1307,8 @@ def main(args):
         print(json.dumps(set_page_enabled(args[1], args[2], args[0] == "enable-page")))
     elif len(args) in (3, 4) and args[0] == "remove-page" and args[3:] in ([], ["--dry-run"]):
         print(json.dumps(remove_page(args[1], args[2], args[3:] == ["--dry-run"])))
+    elif args == ["migrate"]:
+        print(json.dumps(migrate()))
     elif args == ["clear"]:
         print(json.dumps(clear()))
     elif len(args) in (2, 3) and args[0] == "schedule":

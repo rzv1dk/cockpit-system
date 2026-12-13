@@ -1,12 +1,27 @@
 {
     "version": 0,
-    "requires": { "cockpit": "300" },
-    "menu": {
+    "requires": {
+        "cockpit": "300"
+    },
+    "tools": {
         "index": {
-            "label": "System",
-            "order": 37,
+            "label": "Settings",
+            "order": 33,
             "keywords": [
-                { "matches": ["system", "apt", "packages", "patching", "updates", "upgrade", "debian", "ubuntu"] }
+                {
+                    "matches": [
+                        "settings",
+                        "system",
+                        "apt",
+                        "packages",
+                        "patching",
+                        "updates",
+                        "upgrade",
+                        "debian",
+                        "ubuntu",
+                        "plugins"
+                    ]
+                }
             ]
         }
     }

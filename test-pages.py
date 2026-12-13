@@ -15,7 +15,7 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 assert os.geteuid() == 0, "run as root, in a disposable environment"
-loader = importlib.machinery.SourceFileLoader("runner", str(here / "cockpit-system-runner"))
+loader = importlib.machinery.SourceFileLoader("runner", str(here / "cockpit-settings-runner"))
 spec = importlib.util.spec_from_loader("runner", loader)
 runner = importlib.util.module_from_spec(spec)
 loader.exec_module(runner)
@@ -95,15 +95,15 @@ try:
         runner.set_page_enabled(USER, "hand-tool", True)
         assert json.loads((runner.OVERRIDES / "hand-tool.override.json").read_text()) == own
         # Cockpit's start page and System itself stay enabled.
-        (data / "cockpit-system").mkdir()
-        (data / "cockpit-system/manifest.json").write_text(MENU("System"))
-        for name in ("cockpit-system",):
+        (data / "cockpit-settings").mkdir()
+        (data / "cockpit-settings/manifest.json").write_text(MENU("System"))
+        for name in ("cockpit-settings",):
             try:
                 runner.set_page_enabled(USER, name, False)
                 raise AssertionError(f"disabled {name}")
             except RuntimeError as error:
                 assert "can't be disabled" in str(error), error
-        shutil.rmtree(data / "cockpit-system")
+        shutil.rmtree(data / "cockpit-settings")
         # Previews change nothing; Remove deletes.
         runner.set_page_enabled(USER, "my-tool", False)
         plan = runner.remove_page(USER, "my-tool", True)

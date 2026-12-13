@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
-m = importlib.machinery.SourceFileLoader("cockpit_system_test", str(Path(__file__).with_name("cockpit-system-runner"))).load_module()
+m = importlib.machinery.SourceFileLoader("cockpit_settings_test", str(Path(__file__).with_name("cockpit-settings-runner"))).load_module()
 
-with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
+with tempfile.TemporaryDirectory(prefix="cockpit-settings-test-") as folder:
     root = Path(folder)
     m.STATE, m.LOGS, m.RUN, m.CRON = root / "state", root / "logs", root / "run", root / "cron"
     m.osinfo = lambda: {"id": "ubuntu", "version": "26.04", "name": "Ubuntu", "host": "test"}
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
     m.osinfo = lambda: {"id": "ubuntu", "version": "26.10", "name": "Ubuntu", "host": "test"}
     m.machine_id = lambda: "0123456789abcdef" * 2
     m.tree_lines = lambda base, depth, skip_top=(): "d etc\nf os-release\n"
-    m.plugin_list = lambda home: "cockpit-system\t0.1.2\n"
+    m.plugin_list = lambda home: "cockpit-settings\t0.1.2\n"
     m.apt_sources_text = lambda: "sources.list\thttps://example.test\n"
     assert "***:***@" in m.redact("deb https://user:pass@example.test stable main\n")
     assert m.redact("token=abc123\n") == "token=REDACTED\n"
@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
         assert {"manifest.json", "checksums.sha256", "installed-packages.txt", "folder-structure.txt",
                 "apt-sources.txt", "configuration.json", "COMPARE.txt"} <= set(names)
         manifest = json.load(tf.extractfile("manifest.json"))
-        assert manifest["user"] == "tester" and manifest["generator"] == "cockpit-system " + m.VERSION
+        assert manifest["user"] == "tester" and manifest["generator"] == "cockpit-settings " + m.VERSION
         assert b"https://example.test" in tf.extractfile("apt-sources.txt").read()
         assert b"d etc" in tf.extractfile("folder-structure.txt").read()
         inventory = json.load(tf.extractfile("configuration.json"))
@@ -230,3 +230,43 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
             pass
     m.OTHER_PATCHER.unlink()
     print("Mocked package, preflight, release gating, scheduling, overlap, log safety and system extract tests passed.")
+
+# Moving over from the old name, Cockpit System: state and logs, schedule, Disable overrides.
+with tempfile.TemporaryDirectory(prefix="cockpit-settings-migrate-") as folder:
+    t = Path(folder)
+    old_lib, old_log, old_etc = t / "var/lib/cockpit-system", t / "var/log/cockpit-system", t / "etc/cockpit-system"
+    new_lib, new_log, new_etc = t / "var/lib/cockpit-settings", t / "var/log/cockpit-settings", t / "etc/cockpit-settings"
+    (old_lib / "page-overrides").mkdir(parents=True)
+    (old_lib / "page-overrides/x.override.json").write_text("{}")
+    old_log.mkdir(parents=True)
+    (old_log / "old.log").write_text("old")
+    new_log.mkdir(parents=True)
+    (new_log / "new.log").write_text("new")
+    old_etc.mkdir(parents=True)
+    (old_etc / "other-patcher.json").write_text("{}")
+    m.LEGACY_DIRS = ((old_lib, new_lib), (old_log, new_log), (old_etc, new_etc))
+    (t / "cron").mkdir()
+    m.LEGACY_CRON, m.CRON = t / "cron/cockpit-system", t / "cron/cockpit-settings"
+    m.LEGACY_CRON.write_text("# Managed by Cockpit System. Package updates only.\nSHELL=/bin/sh\n"
+                             "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n"
+                             "30 3 * * * root /usr/local/sbin/cockpit-system-runner scheduled\n")
+    m.osinfo = lambda: {"id": "ubuntu", "version": "24.04", "name": "Ubuntu", "host": "x"}
+    m.OVERRIDES = t / "cockpit"
+    m.OVERRIDES.mkdir()
+    (m.OVERRIDES / "tool.override.json").write_text('{"conditions": [{"path-exists": "/nonexistent/disabled-by-cockpit-system"}]}')
+    (m.OVERRIDES / "other.override.json").write_text('{"menu": {"index": {"order": 5}}}')
+    assert m.page_disabled("tool"), "old marker still counts as disabled"
+    result = m.migrate()
+    assert not result["problems"], result
+    assert not old_lib.exists() and (new_lib / "page-overrides/x.override.json").exists()
+    assert not old_log.exists() and (new_log / "old.log").read_text() == "old" and (new_log / "new.log").read_text() == "new"
+    assert not old_etc.exists() and (new_etc / "other-patcher.json").exists()
+    assert not m.LEGACY_CRON.exists() and m.schedule_info() == {"enabled": True, "time": "03:30"}
+    assert "disabled-by-cockpit-settings" in (m.OVERRIDES / "tool.override.json").read_text()
+    assert (m.OVERRIDES / "other.override.json").read_text() == '{"menu": {"index": {"order": 5}}}'
+    assert m.migrate() == {"done": [], "problems": []}, "running it again changes nothing"
+    # A schedule changed by hand is left alone.
+    m.CRON.unlink()
+    m.LEGACY_CRON.write_text("0 1 * * * root something-else\n")
+    assert m.migrate()["problems"] and m.LEGACY_CRON.exists() and not m.CRON.exists()
+print("Migration from Cockpit System tests passed.")

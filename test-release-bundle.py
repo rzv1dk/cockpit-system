@@ -6,11 +6,11 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 root = Path(__file__).parent
-r = importlib.machinery.SourceFileLoader("system_bundle_runner", str(root / "cockpit-system-runner")).load_module()
+r = importlib.machinery.SourceFileLoader("system_bundle_runner", str(root / "cockpit-settings-runner")).load_module()
 u = importlib.machinery.SourceFileLoader("system_bundle_ui", str(root / "updater.py")).load_module()
 asset, checksums = Path(sys.argv[1]), Path(sys.argv[2])
 tag = "v" + (root / "VERSION").read_text().strip()
-assert asset.name == f"cockpit-system-{tag}.tar.gz"
+assert asset.name == f"cockpit-settings-{tag}.tar.gz"
 
 def fetch(url, limit, timeout=30):
     data = checksums.read_bytes() if url.endswith("SHA256SUMS") else asset.read_bytes()

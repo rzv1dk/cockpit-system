@@ -14,14 +14,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-REPO = "rzv1dk/cockpit-system"
+REPO = "rzv1dk/cockpit-settings"
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 if not DATA_HOME.is_absolute():
     DATA_HOME = Path.home() / ".local/share"
-DEST = DATA_HOME / "cockpit/cockpit-system"
-BACKUPS = DATA_HOME / "cockpit/cockpit-system-backups"
+DEST = DATA_HOME / "cockpit/cockpit-settings"
+BACKUPS = DATA_HOME / "cockpit/cockpit-settings-backups"
 UI_FILES = {"app.js", "system.js", "app.css", "index.html", "manifest.json", "README.md", "VERSION", "updater.py"}
-EXPECTED = UI_FILES | {"cockpit-system-runner"}
+EXPECTED = UI_FILES | {"cockpit-settings-runner"}
 
 class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, url):
@@ -32,7 +32,7 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
 def download(url, limit, timeout=30):
     if urllib.parse.urlparse(url).scheme != "https":
         raise RuntimeError("Only HTTPS URLs are allowed.")
-    req = urllib.request.Request(url, headers={"User-Agent": "cockpit-system"})
+    req = urllib.request.Request(url, headers={"User-Agent": "cockpit-settings"})
     with urllib.request.build_opener(HTTPSRedirect).open(req, timeout=timeout) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
@@ -58,7 +58,7 @@ def check_dirs():
 
 def verify_archive(tag):
     number = validate_tag(tag)
-    asset = f"cockpit-system-{tag}.tar.gz"
+    asset = f"cockpit-settings-{tag}.tar.gz"
     base = f"https://github.com/{REPO}/releases/download/{tag}/"
     checksums = download(base + "SHA256SUMS", 128 * 1024).decode("ascii", "strict")
     match = re.search(r"(?m)^([0-9a-fA-F]{64}) [ *]" + re.escape(asset) + r"$", checksums)
@@ -75,11 +75,11 @@ def verify_archive(tag):
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
         for member in tf.getmembers():
             name = member.name.rstrip("/")
-            if name == "cockpit-system" and member.isdir():
+            if name == "cockpit-settings" and member.isdir():
                 continue
-            if not name.startswith("cockpit-system/") or not member.isfile():
+            if not name.startswith("cockpit-settings/") or not member.isfile():
                 raise RuntimeError("Unexpected file in release archive.")
-            short = name.removeprefix("cockpit-system/")
+            short = name.removeprefix("cockpit-settings/")
             if short not in EXPECTED or short in files or member.size > 2 * 1024 * 1024:
                 raise RuntimeError("Invalid or duplicate release file.")
             files[short] = tf.extractfile(member).read()

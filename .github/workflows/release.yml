@@ -22,11 +22,11 @@ jobs:
           python3 -m json.tool manifest.json > /dev/null
           sh -n install-all.sh
           shellcheck install-all.sh
-          python3 -c 'compile(open("cockpit-system-runner").read(), "runner", "exec"); compile(open("updater.py").read(), "updater", "exec")'
+          python3 -c 'compile(open("cockpit-settings-runner").read(), "runner", "exec"); compile(open("updater.py").read(), "updater", "exec")'
           version=$(cat VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           grep -Fx "const VERSION = \"$version\";" app.js
-          grep -Fx "VERSION = \"$version\"" cockpit-system-runner
+          grep -Fx "VERSION = \"$version\"" cockpit-settings-runner
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then [[ "$GITHUB_REF_NAME" == "v$version" ]]; fi
       - name: Simulated safety tests
         run: |
@@ -40,16 +40,16 @@ jobs:
         run: |
           set -euo pipefail
           version=$(cat VERSION)
-          mkdir -p build/stage/cockpit-system
-          install -m 0644 app.js system.js app.css index.html manifest.json README.md VERSION updater.py build/stage/cockpit-system/
-          install -m 0755 cockpit-system-runner build/stage/cockpit-system/
-          tar -C build/stage -czf "build/cockpit-system-v${version}.tar.gz" cockpit-system
-          (cd build && sha256sum "cockpit-system-v${version}.tar.gz" > SHA256SUMS)
+          mkdir -p build/stage/cockpit-settings
+          install -m 0644 app.js system.js app.css index.html manifest.json README.md VERSION updater.py build/stage/cockpit-settings/
+          install -m 0755 cockpit-settings-runner build/stage/cockpit-settings/
+          tar -C build/stage -czf "build/cockpit-settings-v${version}.tar.gz" cockpit-settings
+          (cd build && sha256sum "cockpit-settings-v${version}.tar.gz" > SHA256SUMS)
           (cd build && sha256sum -c SHA256SUMS)
-          python3 test-release-bundle.py "build/cockpit-system-v${version}.tar.gz" build/SHA256SUMS
+          python3 test-release-bundle.py "build/cockpit-settings-v${version}.tar.gz" build/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: cockpit-system-release
+          name: cockpit-settings-release
           path: |
             build/*.tar.gz
             build/SHA256SUMS
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: cockpit-system-release
+          name: cockpit-settings-release
           path: build
       - name: Sign release files (GitHub artifact attestation)
         uses: actions/attest-build-provenance@v4
