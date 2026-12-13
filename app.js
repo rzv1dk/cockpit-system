@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -616,6 +616,8 @@ function installRunPanel() {
         : badge("Finished with errors: see the output", "bad");
     return h("div", { class: "panel" },
         h("div", { class: "panel-title" }, run.title, h("span", { class: "spacer" }), result,
+            run.running ? null : h("a", { href: "#/logs", title: "Every run is kept in Logs",
+                onclick: e => { e.preventDefault(); state.installRun = null; cockpit.location.go(["logs"]) } }, "Logs"),
             run.running ? null : button("Close", () => { state.installRun = null; render() })),
         h("pre", { class: "install-log", id: "install-log" }, run.output || "Starting…"));
 }
@@ -767,7 +769,7 @@ function pluginsPage() {
         state.plugins && !canInstall
             ? banner("info", "To update plugins from this page, run the installer once on the server: curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-system/main/install-all.sh | sudo sh -s -- --user YOUR-NAME. It installs the Update all helper at ", SYS.INSTALL_ALL, ".") : null,
         state.admin !== true && canInstall ? banner("warn", "Turn on administrative access in Cockpit's top bar to install updates.") : null,
-        h("p", { class: "help" }, "Install, Update, Update all and Remove run the installer as an administrator: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Remove keeps settings and data too. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
+        h("p", { class: "help" }, "Install, Update, Update all and Remove run the installer as an administrator, and every run's output is kept in Logs: it installs each plugin's latest release, or its main branch when that is newer, keeps settings and data, and moves aside older per-account copies that would hide a system-wide install. Remove keeps settings and data too. Release checksums come from the same repository as the release, so they are not independent signatures: only update from repositories you trust.")];
 }
 
 const pages = { overview, updates, release, schedule: schedulePage, logs: logsPage, plugins: pluginsPage, settings: settingsPage };

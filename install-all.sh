@@ -16,6 +16,7 @@
 # Every release download is checked against the SHA-256 checksum published with it.
 # A plugin with no installable release yet is built from its repository's main branch
 # instead (no release checksum exists for that); releases are used again once published.
+# shellcheck disable=SC2329  # do_* and the helpers they use are called through "$step"
 set -eu
 
 OWNER="rzv1dk"
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
         --skip) [ $# -ge 2 ] || die "--skip needs a list"; skip=$2; shift ;;
         --no-deps) deps=0 ;;
         --remove) [ $# -ge 2 ] || die "--remove needs a list"; remove=$2; shift ;;
-        -h|--help) sed -n '2,/^set -eu$/p' "$0" 2>/dev/null | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set -eu$/p' "$0" 2>/dev/null | sed '/^set -eu$/d; /^# shellcheck/d; s/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
@@ -364,97 +365,126 @@ remove_plugin() { # plugin
     esac
 }
 
-# shellcheck disable=SC2016  # expanded by the user's shell
-data_home=$(runuser -u "$user" -- env HOME="$home" sh -c 'printf %s "${XDG_DATA_HOME:-$HOME/.local/share}"')
-if [ -n "$remove" ]; then
-    failed=""
-    for name in $selected; do
+# Everything below runs through tee: shown as it happens and kept in System's logs.
+run_all() {
+    # shellcheck disable=SC2016  # expanded by the user's shell
+    data_home=$(runuser -u "$user" -- env HOME="$home" sh -c 'printf %s "${XDG_DATA_HOME:-$HOME/.local/share}"')
+    if [ -n "$remove" ]; then
+        failed=""
+        for name in $selected; do
+            say ""
+            say "== removing $name"
+            if ( remove_plugin "$name" ); then say "  removed"; else say "  FAILED"; failed="$failed $name"; fi
+        done
         say ""
-        say "== removing $name"
-        if ( remove_plugin "$name" ); then say "  removed"; else say "  FAILED"; failed="$failed $name"; fi
+        [ -z "$failed" ] || { say "Failed to remove:$failed"; exit 1; }
+        say "Removed:$selected. Reload Cockpit in your browser to see the change."
+        exit 0
+    fi
+
+    ok="" failed="" current=""
+    for name in $selected; do
+        repo="cockpit-$name" id=$(package_id "$name")
+        say ""
+        say "== $name"
+        folder=$(loaded_folder "$id")
+        have=""
+        [ -z "$folder" ] || have=$(folder_version "$id" "$folder")
+        case "$name:$folder" in
+            media-manager:"$data_home"/cockpit/*|storage-console:"$data_home"/cockpit/*)
+                say "  a copy in your account ($folder, ${have:-unknown version}) hides the system-wide install"
+                have="" folder="" ;;
+        esac
+        tag=$(latest "$repo" 2>/dev/null) || tag=""
+        release=${tag#v}
+        src=$(source_tree "$repo") || src=""
+        code=""
+        [ -z "$src" ] || code=$(source_version "$name" "$src")
+        [ -n "$release$code" ] || { say "  could not reach GitHub for $repo"; failed="$failed $name"; continue; }
+        # The newest of the latest release and the code on the main branch.
+        if newer "$code" "$release"; then want=$code use=source; else want=$release use=release; fi
+        say "  installed: ${have:-none}${folder:+ ($folder)} · latest release: ${release:-none} · main branch: ${code:-unknown}"
+        if [ -n "$have" ] && ! newer "$want" "$have"; then
+            say "  already up to date"; current="$current $name"
+            unshadow "$name" || failed="$failed $name"
+            continue
+        fi
+        case "$name" in
+            media-manager) step=do_media_manager ;;
+            storage-console) step=do_storage_console ;;
+            cloud-sync) step=do_cloud_sync ;;
+            system) step=do_system ;;
+        esac
+        status=2
+        if [ "$use" = release ]; then
+            say "  installing release $release"
+            if ( $step "$tag" ); then status=0; else status=$?; fi
+            [ "$status" != 2 ] || say "  the release has no installable files"
+        fi
+        # A failed checksum never falls back to the code; only a missing release does.
+        if [ "$status" = 2 ]; then
+            if [ -n "$src" ] && [ -n "$code" ]; then
+                if ( from_source "$name" "$src" "$code" ); then status=0; else status=$?; fi
+            else
+                say "  could not download the code"; status=1
+            fi
+        fi
+        if [ "$status" = 0 ]; then unshadow "$name" || status=1; fi
+        if [ "$status" = 0 ]; then ok="$ok $name"; else say "  FAILED"; failed="$failed $name"; fi
+    done
+
+    # Keep a root-owned copy of this installer for System's Plugins page (Update all), taken
+    # from the System repository's main branch like the script itself.
+    self_install() {
+        src=$(source_tree cockpit-system) || return 0
+        [ -f "$src/install-all.sh" ] && sh -n "$src/install-all.sh" 2>/dev/null || return 0
+        target="$ROOT/usr/local/sbin/cockpit-plugins-update"
+        install -d -m 0755 "$ROOT/usr/local/sbin" &&
+            install -m 0755 "$src/install-all.sh" "$target.new" || return 0
+        if [ -z "$ROOT" ]; then chown root:root "$target.new" || { rm -f "$target.new"; return 0; }; fi
+        mv "$target.new" "$target"
+    }
+    self_install
+
+    say ""
+    say "Cockpit now loads, for $user:"
+    for name in $selected; do
+        id=$(package_id "$name")
+        folder=$(loaded_folder "$id")
+        if [ -n "$folder" ]; then say "  $name $(folder_version "$id" "$folder") from $folder"; else say "  $name: not found"; fi
     done
     say ""
-    [ -z "$failed" ] || { say "Failed to remove:$failed"; exit 1; }
-    say "Removed:$selected. Reload Cockpit in your browser to see the change."
-    exit 0
-fi
-
-ok="" failed="" current=""
-for name in $selected; do
-    repo="cockpit-$name" id=$(package_id "$name")
-    say ""
-    say "== $name"
-    folder=$(loaded_folder "$id")
-    have=""
-    [ -z "$folder" ] || have=$(folder_version "$id" "$folder")
-    case "$name:$folder" in
-        media-manager:"$data_home"/cockpit/*|storage-console:"$data_home"/cockpit/*)
-            say "  a copy in your account ($folder, ${have:-unknown version}) hides the system-wide install"
-            have="" folder="" ;;
-    esac
-    tag=$(latest "$repo" 2>/dev/null) || tag=""
-    release=${tag#v}
-    src=$(source_tree "$repo") || src=""
-    code=""
-    [ -z "$src" ] || code=$(source_version "$name" "$src")
-    [ -n "$release$code" ] || { say "  could not reach GitHub for $repo"; failed="$failed $name"; continue; }
-    # The newest of the latest release and the code on the main branch.
-    if newer "$code" "$release"; then want=$code use=source; else want=$release use=release; fi
-    say "  installed: ${have:-none}${folder:+ ($folder)} · latest release: ${release:-none} · main branch: ${code:-unknown}"
-    if [ -n "$have" ] && ! newer "$want" "$have"; then
-        say "  already up to date"; current="$current $name"
-        unshadow "$name" || failed="$failed $name"
-        continue
+    [ -z "$ok" ] || say "Installed or updated:$ok"
+    [ -z "$current" ] || say "Already up to date:$current"
+    if [ -n "$failed" ]; then
+        say "Failed:$failed (the others were not affected; run the command again to retry)"
+        exit 1
     fi
-    case "$name" in
-        media-manager) step=do_media_manager ;;
-        storage-console) step=do_storage_console ;;
-        cloud-sync) step=do_cloud_sync ;;
-        system) step=do_system ;;
-    esac
-    status=2
-    if [ "$use" = release ]; then
-        say "  installing release $release"
-        if ( $step "$tag" ); then status=0; else status=$?; fi
-        [ "$status" != 2 ] || say "  the release has no installable files"
-    fi
-    # A failed checksum never falls back to the code; only a missing release does.
-    if [ "$status" = 2 ]; then
-        if [ -n "$src" ] && [ -n "$code" ]; then
-            if ( from_source "$name" "$src" "$code" ); then status=0; else status=$?; fi
-        else
-            say "  could not download the code"; status=1
-        fi
-    fi
-    if [ "$status" = 0 ]; then unshadow "$name" || status=1; fi
-    if [ "$status" = 0 ]; then ok="$ok $name"; else say "  FAILED"; failed="$failed $name"; fi
-done
-
-# Keep a root-owned copy of this installer for System's Plugins page (Update all), taken
-# from the System repository's main branch like the script itself.
-self_install() {
-    src=$(source_tree cockpit-system) || return 0
-    [ -f "$src/install-all.sh" ] && sh -n "$src/install-all.sh" 2>/dev/null || return 0
-    target="$ROOT/usr/local/sbin/cockpit-plugins-update"
-    install -d -m 0755 "$ROOT/usr/local/sbin" &&
-        install -m 0755 "$src/install-all.sh" "$target.new" || return 0
-    if [ -z "$ROOT" ]; then chown root:root "$target.new" || { rm -f "$target.new"; return 0; }; fi
-    mv "$target.new" "$target"
+    say "Reload Cockpit in your browser (Ctrl+Shift+R) to see the changes."
 }
-self_install
 
-say ""
-say "Cockpit now loads, for $user:"
-for name in $selected; do
-    id=$(package_id "$name")
-    folder=$(loaded_folder "$id")
-    if [ -n "$folder" ]; then say "  $name $(folder_version "$id" "$folder") from $folder"; else say "  $name: not found"; fi
-done
-say ""
-[ -z "$ok" ] || say "Installed or updated:$ok"
-[ -z "$current" ] || say "Already up to date:$current"
-if [ -n "$failed" ]; then
-    say "Failed:$failed (the others were not affected; run the command again to retry)"
-    exit 1
+# ---------- logging: each run is kept beside System's own logs (System, Logs) ----------
+LOGDIR="$ROOT/var/log/cockpit-system"
+if [ -n "$remove" ]; then action="Plugins: remove $(printf '%s' "$selected" | sed 's/^ //; s/ /, /g')"
+elif [ -n "$only$skip" ]; then action="Plugins: install or update $(printf '%s' "$selected" | sed 's/^ //; s/ /, /g')"
+else action="Plugins: install or update all"; fi
+ident="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+started=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+LOG=""
+if install -d -m 0700 "$LOGDIR" 2>/dev/null && (umask 077; : > "$LOGDIR/$ident.log") 2>/dev/null; then
+    LOG="$LOGDIR/$ident.log"
 fi
-say "Reload Cockpit in your browser (Ctrl+Shift+R) to see the changes."
+if [ -n "$LOG" ]; then
+    { ( run_all ); echo $? > "$TMP/rc"; } 2>&1 | tee -a "$LOG"
+else
+    { ( run_all ); echo $? > "$TMP/rc"; } 2>&1
+fi
+rc=$(cat "$TMP/rc" 2>/dev/null || echo 1)
+if [ -n "$LOG" ]; then
+    if [ "$rc" = 0 ]; then result='"status": "ok"'; else result='"status": "failed", "error": "See the log for the plugins that failed."'; fi
+    printf '{"id": "%s", "action": "%s", "started": "%s", "finished": "%s", %s}\n' \
+        "$ident" "$action" "$started" "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$result" > "$LOGDIR/.$ident.json.tmp" &&
+        chmod 0600 "$LOGDIR/.$ident.json.tmp" && mv "$LOGDIR/.$ident.json.tmp" "$LOGDIR/$ident.json"
+    say "This run's log is kept in System, Logs ($LOG)."
+fi
+exit "$rc"

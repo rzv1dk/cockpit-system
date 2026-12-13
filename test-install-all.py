@@ -6,6 +6,8 @@ root). Needs root (it creates and removes a test account); nothing outside a tem
 folder and that account is changed."""
 import hashlib
 import io
+import json
+import re
 import os
 import pwd
 import shutil
@@ -107,6 +109,17 @@ def run(base, root, *args, as_user=None):
     return done
 
 
+def run_logs(root):
+    """The runs kept for System's Logs page: {id: (record, log text)}."""
+    logs = root / "var/log/cockpit-system"
+    found = {}
+    for record in sorted(logs.glob("*.json")) if logs.exists() else []:
+        assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", record.stem), record.name
+        assert record.stat().st_mode & 0o777 == 0o600 and (logs / f"{record.stem}.log").stat().st_mode & 0o777 == 0o600
+        found[record.stem] = (json.loads(record.read_text()), (logs / f"{record.stem}.log").read_text())
+    return found
+
+
 def loads(done):
     """The 'Cockpit now loads' report as {plugin: version}."""
     report = done.stdout.split("Cockpit now loads", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
@@ -131,6 +144,13 @@ try:
         assert done.returncode == 0, done.stdout + done.stderr
         assert loads(done) == dict.fromkeys(everything, "1.0.0"), repr(done.stdout[-900:]) + done.stderr
         assert done.calls == [f"media-manager-release --user {USER}", "storage-console-release "], done.calls
+        # The run is kept for System's Logs page: its output and a record of how it went.
+        logs = run_logs(root)
+        assert len(logs) == 1, logs
+        record, text = next(iter(logs.values()))
+        assert record["action"] == "Plugins: install or update all" and record["status"] == "ok", record
+        assert record["started"] <= record["finished"] and "Cockpit now loads" in text and "== system" in text
+        assert "This run's log is kept in System, Logs" in done.stdout
         assert not (data / "cockpit-system/cockpit-system-runner").exists() and runner.stat().st_mode & 0o777 == 0o755
         for path in (data / "cloud-sync", data / "cloud-sync/app.js", data / "cockpit-system"):
             assert path.stat().st_uid == pwd.getpwnam(USER).pw_uid, f"{path} must belong to the user"
@@ -166,6 +186,8 @@ try:
         bad = run(base, root, "--user", USER)
         assert bad.returncode == 1 and "checksum check failed" in bad.stdout and "Failed: cloud-sync" in bad.stdout, bad.stdout
         assert "from the main branch" not in bad.stdout and loads(bad)["cloud-sync"] == "1.3.0" and loads(bad)["system"] == "1.4.0"
+        failed = [record for record, text in run_logs(root).values() if record["status"] == "failed"]
+        assert len(failed) == 1 and failed[0]["error"].startswith("See the log"), failed
 
         # No releases at all: everything comes from the code.
         publish(base, release=None, code="1.5.0")
@@ -240,6 +262,8 @@ try:
         assert any((b / "VERSION").read_text() == "4.0.0\n" for b in (data / "cloud-sync-backups").iterdir()), "kept as a backup"
         assert any((data / "cockpit-system-backups").iterdir()) and runner.is_file(), "the System helper stays"
         assert "Removed: media-manager storage-console cloud-sync system" in removed.stdout
+        assert any(record["action"] == "Plugins: remove media-manager, storage-console, cloud-sync, system"
+                   for record, _ in run_logs(root).values())
         again = run(base, root, "--user", USER, "--remove", "cloud-sync")
         assert again.returncode == 0, "removing something already removed is fine"
         for args, message in ((["--remove", "nope"], "unknown plugin"), (["--remove", "cloud-sync", "--only", "system"], "can't be combined")):
