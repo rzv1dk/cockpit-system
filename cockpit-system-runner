@@ -27,8 +27,9 @@ STATE = Path("/var/lib/cockpit-system")
 LOGS = Path("/var/log/cockpit-system")
 RUN = Path("/run/cockpit-system")
 CRON = Path("/etc/cron.d/cockpit-system")
+OTHER_PATCHER = Path("/etc/cockpit-system/other-patcher.json")
 RUNNER = "/usr/local/sbin/cockpit-system-runner"
-VERSION = "0.1.9"
+VERSION = "0.1.10"
 WEB_UNIT = "cockpit-system-web-redirect.service"
 WEB_PATH = Path("/etc/systemd/system") / WEB_UNIT
 WEB_TABLE = "cockpit_system_web"
@@ -150,6 +151,27 @@ def timer_details(timer, service):
     return {"state": values.get("ActiveState"), "next": values.get("NextElapseUSecRealtime"),
             "last": values.get("LastTriggerUSec"),
             "result": values.get("Result") if values.get("ExecMainExitTimestamp") else None}
+
+
+def other_patcher():
+    """Optional site patch job to report and coordinate with, from OTHER_PATCHER.
+
+    Example: {"name": "Nightly patch script", "timer": "nightly-patch.timer",
+              "service": "nightly-patch.service", "lock": "/run/lock/nightly-patch.lock"}
+    """
+    try:
+        raw = json.loads(OTHER_PATCHER.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"{OTHER_PATCHER} could not be read: {e}")
+    unit = re.compile(r"[A-Za-z0-9@_.:-]{1,200}")
+    if (not isinstance(raw, dict) or not isinstance(raw.get("name"), str) or not 0 < len(raw["name"]) <= 60
+            or not isinstance(raw.get("timer"), str) or not raw["timer"].endswith(".timer") or not unit.fullmatch(raw["timer"])
+            or not isinstance(raw.get("service"), str) or not raw["service"].endswith(".service") or not unit.fullmatch(raw["service"])
+            or ("lock" in raw and (not isinstance(raw["lock"], str) or not re.fullmatch(r"/run/lock/[A-Za-z0-9_.-]{1,100}\.lock", raw["lock"])))):
+        raise RuntimeError(f"{OTHER_PATCHER} needs name, timer, service and an optional /run/lock/*.lock path.")
+    return raw
 
 
 def web_command(argv, text=None):
@@ -277,7 +299,8 @@ def status():
         if candidate <= now:
             candidate += datetime.timedelta(days=1)
         next_run = candidate.astimezone().strftime("%Y-%m-%d %H:%M %Z")
-    legacy = timer_details("daily-self-patch.timer", "daily-self-patch.service")
+    other = other_patcher()
+    legacy = timer_details(other["timer"], other["service"]) if other else {"state": None}
     apt = timer_details("apt-daily-upgrade.timer", "apt-daily-upgrade.service")
     reboot = systemctl("show", "apt-daily-upgrade.service", "-p", "LoadState", "--value")
     try:
@@ -287,11 +310,12 @@ def status():
         apt_reboot = "Unknown"
     return {"version": VERSION, "os": osinfo(), "cron": cron,
             "cronEnabled": systemctl("is-enabled", "cron"), "schedule": schedule_data,
-            "legacyPatchTimer": legacy["state"], "aptDailyTimer": apt["state"],
+            "legacyPatchTimer": legacy["state"], "otherPatcherName": other["name"] if other else None,
+            "aptDailyTimer": apt["state"],
             "updateSchedules": [
                 {"name": "System daily updates", "state": "active" if next_run else "inactive", "next": next_run,
                  "last": last.get("started"), "result": last.get("status"), "reboot": "No automatic reboot"},
-                {"name": "Daily self-patch", **legacy, "reboot": "May reboot; controlled by its script"},
+                *([{"name": other["name"], **legacy, "reboot": "May reboot; controlled by that job"}] if other else []),
                 {"name": "APT unattended upgrades", **apt, "reboot": apt_reboot if reboot == "loaded" else "Unknown"},
             ],
             "rebootRequired": Path("/run/reboot-required").exists(),
@@ -540,15 +564,16 @@ def job(action, target=""):
             try:
                 if osinfo()["id"] not in ("debian", "ubuntu"):
                     raise RuntimeError("Package operations support Debian and Ubuntu only.")
-                if Path("/root/daily-self-patch").is_file():
-                    legacy_lock = os.open("/run/lock/daily-self-patch.lock",
+                other = other_patcher()
+                if other and other.get("lock"):
+                    legacy_lock = os.open(other["lock"],
                         os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
                     if not stat.S_ISREG(os.fstat(legacy_lock).st_mode):
-                        raise RuntimeError("Unsafe legacy patch lock.")
+                        raise RuntimeError("Unsafe patch lock.")
                     try:
                         fcntl.flock(legacy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
-                        raise RuntimeError("The existing daily self-patch operation is running; try again later.")
+                        raise RuntimeError(f"{other['name']} is running; try again later.")
                 if action in ("update", "upgrade", "scheduled", "preflight"):
                     (STATE / "preflight.json").unlink(missing_ok=True)
                 if action in ("update", "scheduled"):

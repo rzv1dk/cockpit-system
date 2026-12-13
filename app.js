@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.1.9";
+const VERSION = "0.1.10";
 const VERSION_LABEL = VERSION;
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -214,7 +214,7 @@ function scheduleEnable() {
     modal("Configure daily package updates", [
         h("label", {}, "Time (server local time) ", time),
         h("p", {}, "Runs apt-get update and apt-get upgrade daily."),
-        duplicate ? banner("warn", "Another automatic patch timer is active. Schedules may overlap; the existing daily-self-patch timer may reboot this container. The System plugin does not disable it.") : null,
+        duplicate ? banner("warn", `Another automatic patch timer is active. Schedules may overlap${state.data?.legacyPatchTimer === "active" ? `, and ${state.data.otherPatcherName || "the other patch job"} may reboot this server` : ""}. The System plugin does not disable it.`) : null,
         state.data?.cron !== "active" ? banner("warn", "Cron is not running, so this schedule will not run until cron is started separately.") : null,
     ], "Save schedule", async () => { await SYS.schedule("enable", time.value); toast("Daily schedule saved."); await refresh() });
 }
@@ -228,7 +228,7 @@ function title(name, description) {
 function warnings(d) {
     return [
         d && d.version !== VERSION ? banner("bad", `The privileged helper (${d.version || "unknown"}) and web interface (${VERSION}) do not match. Updating operations are disabled until the versions match; use Settings to retry the GitHub update or inspect backups.`) : null,
-        d?.legacyPatchTimer === "active" ? banner("warn", "The existing daily-self-patch timer is active. It is separate from the System plugin and may reboot this container. Enabling another schedule can duplicate updates.") : null,
+        d?.legacyPatchTimer === "active" ? banner("warn", `${d.otherPatcherName || "Another patch job"} is active. It is separate from the System plugin and may reboot this server. Enabling another schedule can duplicate updates.`) : null,
         d?.rebootRequired ? banner("warn", "A package has requested a reboot. The System plugin does not reboot automatically for routine package updates.") : null,
         d?.running ? banner("info", `Operation running: ${d.running.action}. Open Logs to review its output.`) : null,
         d?.history?.some(r => r.status === "interrupted") ? banner("bad", "A previous operation was interrupted. Inspect its log and package state before retrying.") : null,

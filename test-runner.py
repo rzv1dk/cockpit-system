@@ -214,4 +214,19 @@ with tempfile.TemporaryDirectory(prefix="cockpit-system-test-") as folder:
     legacy = archive.parent / "system-extract-20200101-000000-ab12.tar.gz"
     legacy.touch()
     assert [entry["name"] for entry in m.saved_extracts()] == [archive.name, legacy.name]
+    m.OTHER_PATCHER = root / "other-patcher.json"
+    assert m.other_patcher() is None
+    m.OTHER_PATCHER.write_text(json.dumps({"name": "Nightly patch", "timer": "nightly.timer",
+                                           "service": "nightly.service", "lock": "/run/lock/nightly.lock"}))
+    assert m.other_patcher()["name"] == "Nightly patch"
+    for bad in ({"name": "x", "timer": "x.service", "service": "x.service"},
+                {"name": "x", "timer": "x.timer", "service": "x.service", "lock": "/tmp/x.lock"},
+                {"name": "x", "timer": "../x.timer", "service": "x.service"}):
+        m.OTHER_PATCHER.write_text(json.dumps(bad))
+        try:
+            m.other_patcher()
+            raise AssertionError(f"accepted {bad}")
+        except RuntimeError:
+            pass
+    m.OTHER_PATCHER.unlink()
     print("Mocked package, preflight, release gating, scheduling, overlap, log safety and system extract tests passed.")
