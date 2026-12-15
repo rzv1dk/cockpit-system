@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **This repository is retired.** The plugin was renamed **Settings** in version 0.2.7 and lives at [rzv1dk/cockpit-settings](https://github.com/rzv1dk/cockpit-settings). It gets no further updates or releases here. Installing Settings moves an existing System install over by itself.
+
 # Settings
 
 Settings (called System before version 0.2.7) is a local Cockpit plugin for Debian and Ubuntu package patching and for managing the other Cockpit plugins. It is independent of Cloud Sync and Storage Console, but uses their layout and colors.
